@@ -106,9 +106,14 @@ New-NetFirewallRule -DisplayName $busyRuleName -Description $busyRuleDescription
     -Direction Inbound -Action Allow -Protocol TCP -LocalPort $busyPort -Profile Private | Out-Null
 $squatter = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Any), $busyPort
 $squatter.Start()
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'console.ps1') `
-    -Port $busyPort -Token $consoleToken 2>&1 | Out-Null
-$busyExit = $LASTEXITCODE
+$consoleScript = Join-Path -Path $root -ChildPath 'console.ps1'
+$busyStdout = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.out"
+$busyStderr = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.err"
+$busyProcess = Start-Process -FilePath 'powershell.exe' -Wait -PassThru -NoNewWindow `
+    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -Token $consoleToken" `
+    -RedirectStandardOutput $busyStdout -RedirectStandardError $busyStderr
+$busyExit = $busyProcess.ExitCode
+Remove-Item -Path $busyStdout, $busyStderr -Force -ErrorAction SilentlyContinue
 $squatter.Stop()
 try {
     Assert-True ($busyExit -ne 0) 'console.ps1 exits nonzero when the port is taken'
