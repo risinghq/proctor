@@ -33,6 +33,8 @@ over the file. See [config.example.json](../config.example.json).
 | `shareUser` | `-ShareUser` | Share account with read access. The installer asks for the password on screen. | (no credential) |
 | — | `-ShareCredential` | A ready-made credential, for scripted runs. Replaces `-ShareUser`. | |
 | `port` | `-Port` | Loopback port for the kiosk server. | `8471` |
+| `consoleUrl` | `-ConsoleUrl` | URL of the [console](console.md), for example `http://192.168.5.30:8480`. | (no console) |
+| `consoleToken` | `-ConsoleToken` | Bearer token the console expects. Stored DPAPI-encrypted in `console.cred`, never in `install.json`. Required with `consoleUrl`. | (no console) |
 | — | `-Config` | Path to the JSON file. | |
 
 With `-ShareUser` the installer asks for the password on screen; it never

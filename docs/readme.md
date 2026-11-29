@@ -5,5 +5,6 @@
 3. [The exam window](exam-window.md) — `exam.json`, the phases and errors.
 4. [Lockdown](lockdown.md) — what the student can and cannot do.
 5. [Uninstall](uninstall.md) — remove proctor and restore the laptop.
-6. [Architecture](architecture.md) — how the pieces fit together.
-7. [Development](development.md) — lint, tests and the CI round trip.
+6. [Console](console.md) — watch the room and drive the exam clock.
+7. [Architecture](architecture.md) — how the pieces fit together.
+8. [Development](development.md) — lint, tests and the CI round trip.

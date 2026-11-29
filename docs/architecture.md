@@ -13,6 +13,10 @@ that touches the system.
   created the URL reservation plus its SDDL. Uninstall reads it.
 - `C:\ProgramData\proctor\share.cred` — the share credential,
   DPAPI-encrypted (LocalMachine scope).
+- `C:\ProgramData\proctor\console.json` — the device number and the
+  console URL, written when the laptop is installed against a console.
+- `C:\ProgramData\proctor\console.cred` — the console token,
+  DPAPI-encrypted (LocalMachine scope).
 - `C:\ProgramData\proctor\exam\<yyyyMMddHHmmssfff>` — one folder per exam
   version, holding `Exam.pdf` and `exam.json`.
 - `C:\ProgramData\proctor\exam\current.txt` — points to the current
@@ -35,6 +39,20 @@ reads `exam.json` and `Exam.pdf` from that one version folder, so the
 state and the PDF always come from the same version. `/state` returns the
 phase; `/exam.pdf` answers only in the `open` and `none` phases. Logs go
 to `C:\Kiosk\Logs\server_*.log`.
+
+When `console.json` names a console, the server also posts a heartbeat to
+it every five seconds on a background runspace, so a slow or dead console
+never blocks a request. Each reply carries the console's time; the server
+keeps the offset and runs the exam window on it (`clockSource` in `/state`
+reports `console`, `local` until the first reply lands).
+
+## The console
+
+[console.ps1](../console.ps1) runs on the proctor's machine, not a laptop.
+It reserves `http://+:<port>/` and opens the port on Private networks for
+the session only, accepts token-signed heartbeats at `POST /heartbeat`,
+and serves a page that polls `/devices` — one row per device with its
+phase, PDF version and flags. The table lives in memory only.
 
 ## The page
 

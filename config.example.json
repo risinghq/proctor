@@ -6,5 +6,7 @@
   "examTitle": "Examen de certificacion",
   "language": "es",
   "shareUser": "proctor-lectura",
-  "port": 8471
+  "port": 8471,
+  "consoleUrl": "http://192.168.5.30:8480",
+  "consoleToken": "room-secret"
 }
