@@ -47,6 +47,75 @@ $script:pdfVersion = $null
 $script:pdfVersionKey = $null
 $script:lastBadJson = $null
 
+# When install wrote console.json the server heartbeats to the proctor's
+# console every 5 s on its own runspace, so a slow or dead console can never
+# block a page request. The shared table carries the last computed clock
+# offset back and the current phase and PDF version forward.
+$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null })
+$heartbeat = $null
+$heartbeatRunspace = $null
+$consolePath = Join-Path $DataDir 'console.json'
+if (Test-Path $consolePath) {
+    try {
+        $consoleSpec = Get-Content $consolePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+    catch {
+        $consoleSpec = $null
+        Write-ServerLog 'WARN' "console.json is malformed; heartbeats are off: $($_.Exception.Message)"
+    }
+    $consoleToken = Read-ConsoleToken -DataDir $DataDir
+    if ($consoleSpec.url -and $consoleToken) {
+        Write-ServerLog 'INFO' "heartbeats to console $($consoleSpec.url) as device $($consoleSpec.device)"
+        $heartbeatRunspace = [runspacefactory]::CreateRunspace()
+        $heartbeatRunspace.Open()
+        $heartbeatRunspace.SessionStateProxy.SetVariable('beat', @{
+            Url       = $consoleSpec.url.TrimEnd('/') + '/heartbeat'
+            Token     = $consoleToken
+            Device    = [string]$consoleSpec.device
+            MachineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
+            BootTime  = [datetimeoffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+            Lockdown  = Get-LockdownMode -EditionId (Get-WindowsEditionId)
+            Shared    = $script:beat
+            Module    = Join-Path $PSScriptRoot 'proctor.psm1'
+            LogFile   = $logFile
+        })
+        $heartbeat = [powershell]::Create().AddScript({
+            Import-Module $beat.Module -Force
+            while ($true) {
+                try {
+                    $sentAt = [datetimeoffset]::Now
+                    $body = @{
+                        device       = $beat.Device
+                        machineId    = $beat.MachineId
+                        bootTime     = $beat.BootTime.ToUniversalTime().ToString('o')
+                        phase        = $beat.Shared.Phase
+                        pdfVersion   = $beat.Shared.PdfVersion
+                        lockdownMode = $beat.Lockdown
+                        sentAt       = $sentAt.ToUniversalTime().ToString('o')
+                    } | ConvertTo-Json -Compress
+                    $reply = Invoke-RestMethod -Method Post -Uri $beat.Url -Body $body `
+                        -ContentType 'application/json' -TimeoutSec 5 `
+                        -Headers @{ Authorization = "Bearer $($beat.Token)" }
+                    $receivedAt = [datetimeoffset]::Now
+                    $serverTime = [datetimeoffset]::Parse($reply.serverTime, [cultureinfo]::InvariantCulture)
+                    $beat.Shared.Offset = Get-ConsoleClockOffset -SentAt $sentAt `
+                        -ReceivedAt $receivedAt -ServerTime $serverTime
+                }
+                catch {
+                    $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+                    Add-Content -Path $beat.LogFile -Value "[$stamp] [WARN] console heartbeat failed: $($_.Exception.Message)" -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Seconds 5
+            }
+        })
+        $heartbeat.Runspace = $heartbeatRunspace
+        $heartbeat.BeginInvoke() | Out-Null
+    }
+    elseif ($consoleSpec.url) {
+        Write-ServerLog 'WARN' 'console.json is set but console.cred is missing; heartbeats are off'
+    }
+}
+
 function Get-KioskState {
     # $VersionDir is the one folder the request resolved from current.txt;
     # state and PDF come from that same version, so a sync swapping the
@@ -61,7 +130,8 @@ function Get-KioskState {
         # never read as missing, or a blank schedule would expose the PDF.
         if ($null -eq $raw) { $raw = '' }
     }
-    $state = Get-ExamState -Json $raw -Now ([datetimeoffset]::Now)
+    $state = Get-ExamState -Json $raw -Now (Get-ExamClock -LocalNow ([datetimeoffset]::Now) -Offset $script:beat.Offset)
+    $script:beat.Phase = $state.Phase
     if ($state.Malformed -and $raw -ne $script:lastBadJson) {
         Write-ServerLog 'ERROR' 'exam.json is malformed; the exam is blocked until the schedule is fixed'
         $script:lastBadJson = $raw
@@ -80,9 +150,11 @@ function Get-KioskState {
         $script:pdfVersion = $null
         $script:pdfVersionKey = $null
     }
+    $script:beat.PdfVersion = $script:pdfVersion
     return $state
 }
 
+try {
 while ($listener.IsListening) {
     $context = $listener.GetContext()
     try {
@@ -100,6 +172,7 @@ while ($listener.IsListening) {
                 secondsUntilOpen = $state.SecondsUntilOpen
                 secondsLeft      = $state.SecondsLeft
                 pdfVersion       = $script:pdfVersion
+                clockSource      = if ($null -ne $script:beat.Offset) { 'console' } else { 'local' }
             } | ConvertTo-Json -Compress
             Send-Response -Context $context -StatusCode 200 `
                 -Bytes ([System.Text.Encoding]::UTF8.GetBytes($json)) `
@@ -130,5 +203,16 @@ while ($listener.IsListening) {
         catch {
             Write-ServerLog 'ERROR' "could not send the error response: $($_.Exception.Message)"
         }
+    }
+}
+}
+finally {
+    if ($heartbeat) {
+        $heartbeat.Stop()
+        $heartbeat.Dispose()
+    }
+    if ($heartbeatRunspace) {
+        $heartbeatRunspace.Close()
+        $heartbeatRunspace.Dispose()
     }
 }

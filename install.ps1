@@ -11,6 +11,8 @@ param(
     [string]$ShareUser,
     [pscredential]$ShareCredential,
     [int]$Port,
+    [string]$ConsoleUrl,
+    [string]$ConsoleToken,
     [string]$Config
 )
 
@@ -24,7 +26,7 @@ if ($Config) {
     $fileValues = Read-ProctorConfigFile -Path $Config
 }
 $parameters = @{}
-foreach ($name in 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port') {
+foreach ($name in 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port', 'ConsoleUrl', 'ConsoleToken') {
     if ($PSBoundParameters.ContainsKey($name)) {
         $parameters[$name] = $PSBoundParameters[$name]
     }
@@ -56,6 +58,9 @@ Write-Information "  Share:     $($proctor.NetworkPath)"
 Write-Information "  Kiosk URL: $($proctor.KioskUrl)"
 Write-Information "  Edition:   $editionId"
 Write-Information "  Lockdown:  $lockdownMode"
+if ($proctor.ConsoleUrl) {
+    Write-Information "  Console:   $($proctor.ConsoleUrl)"
+}
 Write-Information ''
 
 # A recorded port is the port of a previous install: a different one would
@@ -99,6 +104,19 @@ if ($credential) {
 }
 elseif ($proctor.ShareUser) {
     Write-Information 'Share credential already stored'
+}
+
+if ($proctor.ConsoleUrl) {
+    Write-Information 'Storing console settings...'
+    @{ device = $proctor.DeviceNumber; url = $proctor.ConsoleUrl } | ConvertTo-Json |
+        Set-Content -Path (Join-Path $proctor.DataDir 'console.json') -Encoding UTF8
+    Install-ConsoleToken -Token $proctor.ConsoleToken -DataDir $proctor.DataDir
+}
+else {
+    # A reinstall without console keys must drop a previous install's files,
+    # or the server keeps heartbeating to the console it no longer has.
+    Remove-Item -Path (Join-Path $proctor.DataDir 'console.json'), `
+        (Join-Path $proctor.DataDir 'console.cred') -Force -ErrorAction SilentlyContinue
 }
 
 Write-Information 'Setting auto-logon...'

@@ -34,6 +34,8 @@ on the share. See [docs/send-an-exam.md](docs/send-an-exam.md).
   and Administrators.
 - The exam PDF lands in a folder only SYSTEM and Administrators can read.
 - Auto-logon signs the student in at boot; no password is needed.
+- An optional [console](docs/console.md) on one machine shows which laptops
+  are ready, and every exam window follows its clock.
 - Uninstall removes what install added: tasks, firewall rule, kiosk
   settings, account, profile and files.
 

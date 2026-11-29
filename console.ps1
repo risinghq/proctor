@@ -1,0 +1,260 @@
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [int]$Port = 8480,
+    [Parameter(Mandatory)]
+    [string]$Token,
+    [int]$ClockSkewSeconds = 0
+)
+
+$ErrorActionPreference = 'Stop'
+$InformationPreference = 'Continue'
+
+Import-Module (Join-Path $PSScriptRoot 'proctor.psm1') -Force
+
+function Send-ConsoleResponse {
+    param(
+        [Parameter(Mandatory)][System.Net.HttpListenerContext]$Context,
+        [Parameter(Mandatory)][int]$StatusCode,
+        [byte[]]$Bytes = @(),
+        [string]$ContentType = 'text/plain; charset=utf-8'
+    )
+    $response = $Context.Response
+    $response.StatusCode = $StatusCode
+    $response.ContentType = $ContentType
+    if ($Bytes.Length -gt 0) {
+        $response.ContentLength64 = $Bytes.Length
+        $response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+    }
+    $response.OutputStream.Close()
+}
+
+$page = @'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>proctor console</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #f5f5f5;
+            color: #1a1a1a;
+            padding: 2rem;
+        }
+        h1 { font-size: 1.4rem; font-weight: 700; margin-bottom: 1rem; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #fff;
+            border: 1px solid rgba(0, 0, 0, 0.1);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        th, td {
+            text-align: left;
+            padding: 8px 14px;
+            font-size: 0.9rem;
+            border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+        }
+        th {
+            background: rgba(0, 0, 0, 0.04);
+            font-weight: 600;
+            color: #4a4a4a;
+        }
+        tr:last-child td { border-bottom: none; }
+        tr.problem td { background: #fdecea; }
+        .flag {
+            display: inline-block;
+            background: #c0392b;
+            color: #fff;
+            border-radius: 4px;
+            padding: 1px 8px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            margin-right: 4px;
+        }
+        .muted { color: #8a8a8a; }
+        .num { font-variant-numeric: tabular-nums; }
+    </style>
+</head>
+<body>
+    <h1>proctor console</h1>
+    <table>
+        <thead>
+            <tr>
+                <th>Device</th>
+                <th>Last seen</th>
+                <th>Phase</th>
+                <th>PDF version</th>
+                <th>Lockdown</th>
+                <th>Clock offset</th>
+                <th>Flags</th>
+            </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+    </table>
+    <script>
+        function ago(iso) {
+            const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+            return seconds + ' s ago';
+        }
+        function poll() {
+            fetch('/devices', { cache: 'no-store' })
+                .then(function(response) { return response.ok ? response.json() : []; })
+                .then(function(rows) {
+                    const body = document.getElementById('rows');
+                    body.textContent = '';
+                    rows.forEach(function(row) {
+                        const tr = document.createElement('tr');
+                        if (row.flags.length > 0) tr.className = 'problem';
+                        const cells = [
+                            row.device,
+                            ago(row.lastSeen),
+                            row.phase || '-',
+                            row.pdfVersion ? row.pdfVersion.substring(0, 8) : '-',
+                            row.lockdownMode || '-',
+                            (row.clockOffset >= 0 ? '+' : '') + row.clockOffset + ' s'
+                        ];
+                        cells.forEach(function(text, i) {
+                            const td = document.createElement('td');
+                            td.textContent = text;
+                            if (i === 1 || i === 5) td.className = 'num';
+                            tr.appendChild(td);
+                        });
+                        const flags = document.createElement('td');
+                        row.flags.forEach(function(name) {
+                            const span = document.createElement('span');
+                            span.className = 'flag';
+                            span.textContent = name;
+                            flags.appendChild(span);
+                        });
+                        tr.appendChild(flags);
+                        body.appendChild(tr);
+                    });
+                })
+                .catch(function() {});
+        }
+        poll();
+        setInterval(poll, 2000);
+    </script>
+</body>
+</html>
+'@
+
+$prefix = "http://+:$Port/"
+$ruleName = "ProctorConsole-$Port"
+$sessionRuleName = "$ruleName-$PID"
+
+# The console is session-scoped: it reserves the URL prefix for the current
+# user and opens the port on Private networks, then puts both back on exit.
+# A prefix or firewall rule someone else already owns is left alone. Every
+# piece of that state is created inside the try so a failed start still runs
+# the rollback for whatever did get created.
+$devices = @{}
+$listener = $null
+$listenerStarted = $false
+$createdAcl = $false
+$createdRule = $null
+try {
+    if (-not (Get-UrlAclReservation -Prefix $prefix)) {
+        $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+        & netsh.exe http add urlacl "url=$prefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "netsh could not reserve $prefix for the current user"
+        }
+        $createdAcl = $true
+    }
+
+    $createdRule = New-NetFirewallRule -DisplayName $sessionRuleName -Direction Inbound -Action Allow `
+        -Protocol TCP -LocalPort $Port -Profile Private
+
+    $listener = New-Object System.Net.HttpListener
+    $listener.Prefixes.Add($prefix)
+    $listener.Start()
+    $listenerStarted = $true
+    Write-Information "console listening on $prefix (devices page: http://localhost:$Port/)"
+
+    while ($listener.IsListening) {
+        $context = $listener.GetContext()
+        try {
+            $method = $context.Request.HttpMethod
+            $path = $context.Request.Url.AbsolutePath
+            if ($method -eq 'POST' -and $path -eq '/heartbeat') {
+                if (-not (Test-ConsoleAuthorization -Header $context.Request.Headers['Authorization'] -Token $Token)) {
+                    Send-ConsoleResponse -Context $context -StatusCode 401
+                    continue
+                }
+                $reader = New-Object System.IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
+                $bodyText = $reader.ReadToEnd()
+                $reader.Close()
+                try {
+                    $beat = Read-ConsoleHeartbeat -Json $bodyText
+                }
+                catch {
+                    Send-ConsoleResponse -Context $context -StatusCode 400 `
+                        -Bytes ([System.Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                    continue
+                }
+                $now = [datetimeoffset]::UtcNow
+                $entry = $devices[$beat.Device]
+                if ($null -eq $entry) {
+                    $entry = @{ RecentMachineIds = @{} }
+                    $devices[$beat.Device] = $entry
+                }
+                $entry.PrevBootTime = $entry.BootTime
+                $entry.BootTime = $beat.BootTime
+                $entry.MachineId = $beat.MachineId
+                $entry.Phase = $beat.Phase
+                $entry.PdfVersion = $beat.PdfVersion
+                $entry.LockdownMode = $beat.LockdownMode
+                $entry.LastSeen = $now
+                $entry.ClockOffset = $now - $beat.SentAt
+                $entry.RecentMachineIds[$beat.MachineId] = $now
+                $serverTime = $now.AddSeconds($ClockSkewSeconds)
+                $reply = @{ serverTime = $serverTime.ToString('o') } | ConvertTo-Json -Compress
+                Send-ConsoleResponse -Context $context -StatusCode 200 `
+                    -Bytes ([System.Text.Encoding]::UTF8.GetBytes($reply)) `
+                    -ContentType 'application/json; charset=utf-8'
+            }
+            elseif ($method -eq 'GET' -and $path -eq '/devices') {
+                $rows = Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow)
+                $json = ConvertTo-Json -InputObject @($rows) -Compress
+                if (-not $json) { $json = '[]' }
+                Send-ConsoleResponse -Context $context -StatusCode 200 `
+                    -Bytes ([System.Text.Encoding]::UTF8.GetBytes($json)) `
+                    -ContentType 'application/json; charset=utf-8'
+            }
+            elseif ($method -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
+                Send-ConsoleResponse -Context $context -StatusCode 200 `
+                    -Bytes ([System.Text.Encoding]::UTF8.GetBytes($page)) `
+                    -ContentType 'text/html; charset=utf-8'
+            }
+            else {
+                Send-ConsoleResponse -Context $context -StatusCode 404
+            }
+        }
+        catch {
+            try {
+                Send-ConsoleResponse -Context $context -StatusCode 500
+            }
+            catch {
+                Write-Warning "could not send the error response: $($_.Exception.Message)"
+            }
+        }
+    }
+}
+finally {
+    if ($listenerStarted) {
+        $listener.Stop()
+        $listener.Close()
+    }
+    if ($createdAcl) {
+        & netsh.exe http delete urlacl "url=$prefix" | Out-Null
+    }
+    if ($createdRule) {
+        Remove-NetFirewallRule -Name $createdRule.Name
+    }
+}
