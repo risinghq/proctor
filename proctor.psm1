@@ -52,6 +52,8 @@ function Resolve-ProctorConfig {
     $language = Get-ConfigValue -Parameters $Parameters -File $File -Name 'Language' -Default 'es'
     $shareUser = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ShareUser' -Default $null
     $port = Get-ConfigValue -Parameters $Parameters -File $File -Name 'Port' -Default '8471'
+    $consoleUrl = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ConsoleUrl' -Default $null
+    $consoleToken = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ConsoleToken' -Default $null
 
     # Share accepts either a path under the server ("sidera\Examenes") or a
     # full UNC ("\\server\sidera\Examenes"); in the UNC form the server inside
@@ -91,6 +93,21 @@ function Resolve-ProctorConfig {
     }
     $port = [int]$port
 
+    # The console pair is all or nothing: a URL without a token gets every
+    # heartbeat refused, a token without a URL has nowhere to go.
+    if (-not [string]::IsNullOrWhiteSpace($consoleUrl)) {
+        if ($consoleUrl -notmatch '^https?://[^\s/]+(:\d+)?/?$') {
+            throw "ConsoleUrl must be an http(s) URL such as 'http://192.168.5.30:8480', got '$consoleUrl'"
+        }
+        $consoleUrl = $consoleUrl.TrimEnd('/')
+        if ([string]::IsNullOrWhiteSpace($consoleToken)) {
+            throw 'ConsoleToken is required when ConsoleUrl is set'
+        }
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($consoleToken)) {
+        throw 'ConsoleUrl is required when ConsoleToken is set'
+    }
+
     $share = $share -replace '/', '\'
     $share = $share.Trim('\')
     $userName = "$userPrefix-$deviceNumber"
@@ -113,6 +130,8 @@ function Resolve-ProctorConfig {
         NetworkPath    = "\\$server\$share\$deviceFolder"
         ShareUser      = $shareUser
         Port           = $port
+        ConsoleUrl     = $consoleUrl
+        ConsoleToken   = $consoleToken
         KioskDir       = 'C:\Kiosk'
         DataDir        = 'C:\ProgramData\proctor'
         KioskUrl       = "http://127.0.0.1:$port/"
@@ -160,6 +179,39 @@ function Expand-ProctorTemplate {
     return $result
 }
 
+function ConvertFrom-Iso8601 {
+    [CmdletBinding()]
+    [OutputType([datetimeoffset])]
+    param(
+        [AllowNull()]
+        [object]$Value,
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    # The contract is strict ISO-8601 with an explicit Z or +-HH:MM offset.
+    # PS5.1 leaves JSON values as strings, so a suffix regex plus
+    # TryParseExact rejects culture shapes. PS7 converts ISO strings to
+    # DateTime: Utc means Z, Local means +-HH:MM, and Unspecified means the
+    # source carried no offset.
+    if ($Value -is [datetime]) {
+        if ($Value.Kind -eq [datetimekind]::Unspecified) {
+            throw "$Name must be an ISO-8601 timestamp with an explicit offset"
+        }
+        return [datetimeoffset]$Value
+    }
+    $text = [string]$Value
+    $instant = [datetimeoffset]::MinValue
+    if ($text -notmatch '(Z|[+-]\d{2}:\d{2})$' -or
+        -not [datetimeoffset]::TryParseExact($text,
+            [string[]]@('yyyy-MM-ddTHH:mm:ssK', 'yyyy-MM-ddTHH:mm:ss.FFFFFFFK'),
+            [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None,
+            [ref]$instant)) {
+        throw "$Name must be an ISO-8601 timestamp with an explicit offset"
+    }
+    return $instant
+}
+
 function Get-ExamState {
     [CmdletBinding()]
     param(
@@ -198,35 +250,15 @@ function Get-ExamState {
         if ($null -eq $spec -or $spec -isnot [pscustomobject]) {
             throw 'exam.json must be a JSON object'
         }
-        # The contract is strict ISO-8601 with an explicit Z or +-HH:MM
-        # offset at the top level. PS5.1 leaves the values as strings, so
-        # a suffix regex plus TryParseExact rejects culture shapes.
-        # PS7 converts ISO strings to DateTime: Utc means Z, Local means
-        # +-HH:MM, and Unspecified means the source carried no offset.
-        $isoFormats = 'yyyy-MM-ddTHH:mm:ssK', 'yyyy-MM-ddTHH:mm:ss.FFFFFFFK'
+        # The schedule fields live at the top level and each must be strict
+        # ISO-8601 with an explicit offset.
         $parsed = @{}
         foreach ($name in 'opensAt', 'closesAt') {
             $prop = $spec.PSObject.Properties[$name]
             if ($null -eq $prop) {
                 throw "$name must be an ISO-8601 timestamp with an explicit offset"
             }
-            $value = $prop.Value
-            if ($value -is [datetime]) {
-                if ($value.Kind -eq [datetimekind]::Unspecified) {
-                    throw "$name must be an ISO-8601 timestamp with an explicit offset"
-                }
-                $parsed[$name] = [datetimeoffset]$value
-            } else {
-                $text = [string]$value
-                $instant = [datetimeoffset]::MinValue
-                if ($text -notmatch '(Z|[+-]\d{2}:\d{2})$' -or
-                    -not [datetimeoffset]::TryParseExact($text, [string[]]$isoFormats,
-                        [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None,
-                        [ref]$instant)) {
-                    throw "$name must be an ISO-8601 timestamp with an explicit offset"
-                }
-                $parsed[$name] = $instant
-            }
+            $parsed[$name] = ConvertFrom-Iso8601 -Value $prop.Value -Name $name
         }
         $opensAt = $parsed.opensAt
         $closesAt = $parsed.closesAt
@@ -270,6 +302,178 @@ function Test-ExamPdfServable {
     # show-it-whenever-present behavior). It is never served while waiting,
     # closed, or on a broken schedule.
     return $Phase -eq 'open' -or $Phase -eq 'none'
+}
+
+function Get-ExamClock {
+    [CmdletBinding()]
+    [OutputType([datetimeoffset])]
+    param(
+        [Parameter(Mandatory)]
+        [datetimeoffset]$LocalNow,
+        [AllowNull()]
+        [Nullable[System.TimeSpan]]$Offset
+    )
+
+    # A null offset means no console reply has arrived yet and the exam runs
+    # on the local clock; a zero offset is a real answer from the console.
+    if ($null -eq $Offset) {
+        return $LocalNow
+    }
+    return $LocalNow.Add([timespan]$Offset)
+}
+
+function Get-ConsoleClockOffset {
+    [CmdletBinding()]
+    [OutputType([timespan])]
+    param(
+        [Parameter(Mandatory)]
+        [datetimeoffset]$SentAt,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$ReceivedAt,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$ServerTime
+    )
+
+    # serverTime is compared with the local instant halfway through the
+    # request, so a slow reply does not read as clock skew. Ticks arithmetic:
+    # .NET Framework has no TimeSpan division operator.
+    $midpoint = $SentAt.AddTicks([long](($ReceivedAt - $SentAt).Ticks / 2))
+    return $ServerTime - $midpoint
+}
+
+function Read-ConsoleHeartbeat {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [object]$Json
+    )
+
+    # Every throw here maps to a 400: a beat the console cannot read writes
+    # nothing into the device table. pdfVersion is the one field that may be
+    # absent: a laptop with no exam synced yet reports nothing.
+    $spec = $null
+    try {
+        $spec = $Json | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        $spec = $null
+    }
+    # [pscustomobject] matches the ETS wrapper on any value, so a JSON string
+    # or array is rejected through IEnumerable instead.
+    if ($null -eq $spec -or $spec -isnot [pscustomobject] -or $spec -is [System.Collections.IEnumerable]) {
+        throw 'heartbeat body must be a JSON object'
+    }
+
+    # A [string] cast would accept any JSON shape: each field must carry a
+    # real string, and pdfVersion must be present while allowing a null
+    # value for a laptop with no exam synced yet.
+    foreach ($name in 'device', 'machineId', 'phase', 'lockdownMode') {
+        $prop = $spec.PSObject.Properties[$name]
+        if ($null -eq $prop -or $prop.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($prop.Value)) {
+            throw "heartbeat field '$name' must be a non-empty string"
+        }
+    }
+    $pdfProp = $spec.PSObject.Properties['pdfVersion']
+    if ($null -eq $pdfProp) {
+        throw "heartbeat field 'pdfVersion' is required"
+    }
+    $pdfVersion = $pdfProp.Value
+    if ($null -ne $pdfVersion -and $pdfVersion -isnot [string]) {
+        throw "heartbeat field 'pdfVersion' must be a string or null"
+    }
+
+    return @{
+        Device       = [string]$spec.device
+        MachineId    = [string]$spec.machineId
+        BootTime     = ConvertFrom-Iso8601 -Value $spec.bootTime -Name 'bootTime'
+        Phase        = [string]$spec.phase
+        PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
+        LockdownMode = [string]$spec.lockdownMode
+        SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
+    }
+}
+
+function Test-ConsoleAuthorization {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()]
+        [string]$Header,
+        [Parameter(Mandatory)]
+        [string]$Token
+    )
+
+    # Case-sensitive: the token is the shared secret, and a near match is a
+    # wrong match.
+    return $Header -ceq "Bearer $Token"
+}
+
+function Get-ConsoleFlag {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$Entry,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$Now,
+        [string]$MajorityVersion
+    )
+
+    $flags = @()
+    if (($Now - $Entry.LastSeen).TotalSeconds -ge 15) {
+        $flags += 'offline'
+    }
+    if ($Entry.PrevBootTime -and $Entry.PrevBootTime -ne $Entry.BootTime) {
+        $flags += 'rebooted'
+    }
+    $recentIds = @($Entry.RecentMachineIds.Keys | Where-Object {
+        ($Now - $Entry.RecentMachineIds[$_]).TotalSeconds -le 60
+    })
+    if ($recentIds.Count -gt 1) {
+        $flags += 'duplicate'
+    }
+    if ($MajorityVersion -and $Entry.PdfVersion -and $Entry.PdfVersion -ne $MajorityVersion) {
+        $flags += 'wrong-version'
+    }
+    return [string[]]$flags
+}
+
+function Get-ConsoleDeviceRow {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$Devices,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$Now
+    )
+
+    # The majority version is decided over the laptops that reported one.
+    $counts = @{}
+    foreach ($entry in $Devices.Values) {
+        if ($entry.PdfVersion) {
+            $counts[$entry.PdfVersion] = 1 + [int]$counts[$entry.PdfVersion]
+        }
+    }
+    $majority = $counts.GetEnumerator() | Sort-Object -Property Value -Descending |
+        Select-Object -First 1 -ExpandProperty Key
+
+    $rows = foreach ($device in ($Devices.Keys | Sort-Object)) {
+        $entry = $Devices[$device]
+        [pscustomobject]@{
+            device       = $device
+            lastSeen     = $entry.LastSeen.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            phase        = $entry.Phase
+            pdfVersion   = $entry.PdfVersion
+            lockdownMode = $entry.LockdownMode
+            machineId    = $entry.MachineId
+            clockOffset  = [math]::Round($entry.ClockOffset.TotalSeconds, 1)
+            flags        = @(Get-ConsoleFlag -Entry $entry -Now $Now -MajorityVersion $majority)
+        }
+    }
+    return @($rows)
 }
 
 function Resolve-ExamVersion {
@@ -793,6 +997,43 @@ function Install-ShareCredential {
         $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
     $content = $Credential.UserName + "`n" + [Convert]::ToBase64String($blob)
     Set-Content -Path (Join-Path $DataDir 'share.cred') -Value $content -Encoding ASCII
+}
+
+function Install-ConsoleToken {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Token,
+        [Parameter(Mandatory)][string]$DataDir
+    )
+
+    if (-not $PSCmdlet.ShouldProcess("$DataDir\console.cred", 'store console token')) {
+        return
+    }
+
+    Add-Type -AssemblyName System.Security
+    New-Item -Path $DataDir -ItemType Directory -Force | Out-Null
+    Set-ProctorDataAcl -Path $DataDir
+
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Token)
+    $blob = [System.Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    Set-Content -Path (Join-Path $DataDir 'console.cred') -Value ([Convert]::ToBase64String($blob)) -Encoding ASCII
+}
+
+function Read-ConsoleToken {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$DataDir)
+
+    $path = Join-Path $DataDir 'console.cred'
+    if (-not (Test-Path $path)) {
+        return $null
+    }
+    Add-Type -AssemblyName System.Security
+    $blob = [Convert]::FromBase64String((Get-Content $path -Raw).Trim())
+    $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+        $blob, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    return [System.Text.Encoding]::UTF8.GetString($bytes)
 }
 
 function Save-ProctorInstallInfo {
@@ -1353,6 +1594,13 @@ Export-ModuleMember -Function @(
     'Expand-ProctorTemplate',
     'Get-ExamState',
     'Test-ExamPdfServable',
+    'ConvertFrom-Iso8601',
+    'Get-ExamClock',
+    'Get-ConsoleClockOffset',
+    'Read-ConsoleHeartbeat',
+    'Test-ConsoleAuthorization',
+    'Get-ConsoleFlag',
+    'Get-ConsoleDeviceRow',
     'Resolve-ExamVersion',
     'Get-ExamVersionsToPrune',
     'Test-ExamVersionChanged',
@@ -1381,6 +1629,8 @@ Export-ModuleMember -Function @(
     'Remove-FirewallLockdown',
     'Set-ProctorDataAcl',
     'Install-ShareCredential',
+    'Install-ConsoleToken',
+    'Read-ConsoleToken',
     'Save-ProctorInstallInfo',
     'Read-ProctorInstallInfo',
     'Remove-ProctorData',
