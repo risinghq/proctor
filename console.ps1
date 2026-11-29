@@ -155,6 +155,7 @@ $sessionRuleName = "$ruleName-$PID"
 # the rollback for whatever did get created.
 $devices = @{}
 $listener = $null
+$listenerStarted = $false
 $createdAcl = $false
 $createdRule = $null
 try {
@@ -173,6 +174,7 @@ try {
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add($prefix)
     $listener.Start()
+    $listenerStarted = $true
     Write-Information "console listening on $prefix (devices page: http://localhost:$Port/)"
 
     while ($listener.IsListening) {
@@ -245,7 +247,7 @@ try {
     }
 }
 finally {
-    if ($null -ne $listener) {
+    if ($listenerStarted) {
         $listener.Stop()
         $listener.Close()
     }

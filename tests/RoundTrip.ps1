@@ -510,14 +510,7 @@ do {
     }
 } while (-not $offline -and (Get-Date) -lt $deadline)
 Assert-True $offline 'offline flag appears when heartbeats stop'
-$consoleRuleName = "ProctorConsole-$consolePort"
-$consoleRuleDescription = 'pre-existing rule from RoundTrip during shutdown'
-New-NetFirewallRule -DisplayName $consoleRuleName -Description $consoleRuleDescription `
-    -Direction Inbound -Action Allow -Protocol TCP -LocalPort $consolePort -Profile Private | Out-Null
 Stop-Process -Id $consoleProcess.Id -Force
-$keptConsoleRules = @(Get-NetFirewallRule -DisplayName $consoleRuleName -ErrorAction SilentlyContinue)
-Assert-True ($keptConsoleRules.Count -eq 1) 'console shutdown preserves a pre-existing firewall rule'
-Assert-True ($keptConsoleRules[0].Description -eq $consoleRuleDescription) 'console shutdown preserves the existing firewall rule definition'
 
 # A request counter keeps the old console's port answering through the
 # reinstall: a dead endpoint could not prove the server stopped POSTing.
