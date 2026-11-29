@@ -695,3 +695,352 @@ Describe 'kiosk file templates' {
         $raw | Should -BeLike '*Esperando examen*'
     }
 }
+
+Describe 'Resolve-ProctorConfig console keys' {
+    It 'accepts consoleUrl and consoleToken together' {
+        $config = Resolve-ProctorConfig -Parameters @{
+            Server       = 'files'
+            Share        = 'exams'
+            DeviceNumber = '01'
+            ExamTitle    = 'Exam'
+            ConsoleUrl   = 'http://192.168.5.30:8480/'
+            ConsoleToken = 'room-secret'
+        }
+
+        $config.ConsoleUrl | Should -Be 'http://192.168.5.30:8480'
+        $config.ConsoleToken | Should -Be 'room-secret'
+    }
+
+    It 'leaves the console keys empty when neither is given' {
+        $config = Resolve-ProctorConfig -Parameters @{
+            Server       = 'files'
+            Share        = 'exams'
+            DeviceNumber = '01'
+            ExamTitle    = 'Exam'
+        }
+
+        $config.ConsoleUrl | Should -BeNullOrEmpty
+        $config.ConsoleToken | Should -BeNullOrEmpty
+    }
+
+    It 'rejects a consoleUrl without a token' {
+        {
+            Resolve-ProctorConfig -Parameters @{
+                Server       = 'files'
+                Share        = 'exams'
+                DeviceNumber = '01'
+                ExamTitle    = 'Exam'
+                ConsoleUrl   = 'http://192.168.5.30:8480'
+            }
+        } | Should -Throw '*ConsoleToken is required*'
+    }
+
+    It 'rejects a consoleToken without a URL' {
+        {
+            Resolve-ProctorConfig -Parameters @{
+                Server       = 'files'
+                Share        = 'exams'
+                DeviceNumber = '01'
+                ExamTitle    = 'Exam'
+                ConsoleToken = 'room-secret'
+            }
+        } | Should -Throw '*ConsoleUrl is required*'
+    }
+
+    It 'rejects a consoleUrl that is not an http URL' {
+        {
+            Resolve-ProctorConfig -Parameters @{
+                Server       = 'files'
+                Share        = 'exams'
+                DeviceNumber = '01'
+                ExamTitle    = 'Exam'
+                ConsoleUrl   = 'file://share/8480'
+                ConsoleToken = 'room-secret'
+            }
+        } | Should -Throw '*ConsoleUrl*'
+    }
+}
+
+Describe 'Get-ExamClock' {
+    It 'returns the local time when there is no console offset' {
+        $now = [datetimeoffset]'2026-03-10T09:30:00+00:00'
+        Get-ExamClock -LocalNow $now -Offset $null | Should -Be $now
+    }
+
+    It 'adds a positive offset to the local time' {
+        $now = [datetimeoffset]'2026-03-10T09:30:00+00:00'
+        Get-ExamClock -LocalNow $now -Offset ([timespan]::FromMinutes(10)) |
+            Should -Be ([datetimeoffset]'2026-03-10T09:40:00+00:00')
+    }
+
+    It 'adds a negative offset to the local time' {
+        $now = [datetimeoffset]'2026-03-10T09:30:00+00:00'
+        Get-ExamClock -LocalNow $now -Offset ([timespan]::FromMinutes(-5)) |
+            Should -Be ([datetimeoffset]'2026-03-10T09:25:00+00:00')
+    }
+}
+
+Describe 'Get-ConsoleClockOffset' {
+    It 'compares serverTime with the local midpoint of the request' {
+        $offset = Get-ConsoleClockOffset `
+            -SentAt ([datetimeoffset]'2026-03-10T09:00:00+00:00') `
+            -ReceivedAt ([datetimeoffset]'2026-03-10T09:00:00.100+00:00') `
+            -ServerTime ([datetimeoffset]'2026-03-10T09:00:05+00:00')
+
+        $offset.TotalMilliseconds | Should -Be 4950
+    }
+
+    It 'is negative when the laptop clock is ahead' {
+        $offset = Get-ConsoleClockOffset `
+            -SentAt ([datetimeoffset]'2026-03-10T09:00:00+00:00') `
+            -ReceivedAt ([datetimeoffset]'2026-03-10T09:00:00+00:00') `
+            -ServerTime ([datetimeoffset]'2026-03-10T08:59:30+00:00')
+
+        $offset.TotalSeconds | Should -Be -30
+    }
+}
+
+Describe 'Read-ConsoleHeartbeat' {
+    BeforeAll {
+        $script:beatJson = '{ "device": "01", "machineId": "9f8a-...", "bootTime": "2026-03-10T08:00:00Z", "phase": "open", "pdfVersion": "abcdef", "lockdownMode": "RegistryLockdown", "sentAt": "2026-03-10T09:00:00Z" }'
+    }
+
+    It 'parses a complete heartbeat' {
+        $beat = Read-ConsoleHeartbeat -Json $beatJson
+
+        $beat.Device | Should -Be '01'
+        $beat.MachineId | Should -Be '9f8a-...'
+        $beat.BootTime | Should -Be ([datetimeoffset]'2026-03-10T08:00:00+00:00')
+        $beat.Phase | Should -Be 'open'
+        $beat.PdfVersion | Should -Be 'abcdef'
+        $beat.LockdownMode | Should -Be 'RegistryLockdown'
+        $beat.SentAt | Should -Be ([datetimeoffset]'2026-03-10T09:00:00+00:00')
+    }
+
+    It 'allows a null pdfVersion' {
+        $beat = Read-ConsoleHeartbeat -Json '{ "device": "01", "machineId": "m", "bootTime": "2026-03-10T08:00:00Z", "phase": "none", "pdfVersion": null, "lockdownMode": "AssignedAccess", "sentAt": "2026-03-10T09:00:00Z" }'
+        $beat.PdfVersion | Should -BeNullOrEmpty
+    }
+
+    It 'rejects a heartbeat without the pdfVersion property' {
+        $spec = @{
+            device       = '01'
+            machineId    = 'm'
+            bootTime     = '2026-03-10T08:00:00Z'
+            phase        = 'open'
+            lockdownMode = 'RegistryLockdown'
+            sentAt       = '2026-03-10T09:00:00Z'
+        }
+        { Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress) } |
+            Should -Throw "*'pdfVersion'*"
+    }
+
+    It 'rejects a non-string value for <Field>' -TestCases @(
+        @{ Field = 'device'; Value = 5 },
+        @{ Field = 'machineId'; Value = $true },
+        @{ Field = 'phase'; Value = @{} },
+        @{ Field = 'lockdownMode'; Value = 42 },
+        @{ Field = 'pdfVersion'; Value = @{} }
+    ) {
+        param($Field, $Value)
+        $spec = @{
+            device       = '01'
+            machineId    = 'm'
+            bootTime     = '2026-03-10T08:00:00Z'
+            phase        = 'open'
+            pdfVersion   = 'abc'
+            lockdownMode = 'RegistryLockdown'
+            sentAt       = '2026-03-10T09:00:00Z'
+        }
+        $spec[$Field] = $Value
+        { Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress) } |
+            Should -Throw "*'$Field'*"
+    }
+
+    It 'rejects a body that is not a JSON object <Json>' -TestCases @(
+        @{ Json = $null },
+        @{ Json = '' },
+        @{ Json = '{ not json' },
+        @{ Json = '[1,2]' },
+        @{ Json = '"text"' }
+    ) {
+        param([string]$Json)
+        try {
+            $null = Read-ConsoleHeartbeat -Json $Json
+            $err = ''
+        }
+        catch {
+            $err = $_.Exception.Message
+        }
+        $err | Should -BeLike '*JSON object*'
+    }
+
+    It 'rejects a missing field <Field>' -TestCases @(
+        @{ Field = 'device' },
+        @{ Field = 'machineId' },
+        @{ Field = 'phase' },
+        @{ Field = 'lockdownMode' }
+    ) {
+        param([string]$Field)
+        $spec = @{
+            device       = '01'
+            machineId    = 'm'
+            bootTime     = '2026-03-10T08:00:00Z'
+            phase        = 'open'
+            pdfVersion   = 'abc'
+            lockdownMode = 'RegistryLockdown'
+            sentAt       = '2026-03-10T09:00:00Z'
+        }
+        $spec.Remove($Field)
+        { Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress) } |
+            Should -Throw "*'$Field'*"
+    }
+
+    It 'rejects a bad timestamp <Field>' -TestCases @(
+        @{ Field = 'bootTime' },
+        @{ Field = 'sentAt' }
+    ) {
+        param([string]$Field)
+        $spec = @{
+            device       = '01'
+            machineId    = 'm'
+            bootTime     = '2026-03-10T08:00:00Z'
+            phase        = 'open'
+            pdfVersion   = 'abc'
+            lockdownMode = 'RegistryLockdown'
+            sentAt       = '2026-03-10T09:00:00Z'
+        }
+        $spec[$Field] = 'not a timestamp'
+        { Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress) } |
+            Should -Throw "*$Field*ISO-8601*"
+    }
+}
+
+Describe 'Test-ConsoleAuthorization' {
+    It 'accepts the matching bearer token' {
+        Test-ConsoleAuthorization -Header 'Bearer room-secret' -Token 'room-secret' | Should -BeTrue
+    }
+
+    It 'rejects a missing header' {
+        Test-ConsoleAuthorization -Header $null -Token 'room-secret' | Should -BeFalse
+    }
+
+    It 'rejects a wrong token' {
+        Test-ConsoleAuthorization -Header 'Bearer wrong' -Token 'room-secret' | Should -BeFalse
+    }
+
+    It 'rejects a token with the wrong case' {
+        Test-ConsoleAuthorization -Header 'Bearer Room-Secret' -Token 'room-secret' | Should -BeFalse
+    }
+
+    It 'rejects a non-bearer scheme' {
+        Test-ConsoleAuthorization -Header 'Basic room-secret' -Token 'room-secret' | Should -BeFalse
+    }
+}
+
+Describe 'Get-ConsoleDeviceRow' {
+    BeforeAll {
+        function Get-ConsoleEntry {
+            param(
+                [datetimeoffset]$LastSeen = ([datetimeoffset]::UtcNow),
+                [datetimeoffset]$BootTime = ([datetimeoffset]'2026-03-10T08:00:00+00:00'),
+                $PrevBootTime = $null,
+                [string]$PdfVersion = 'v1',
+                [hashtable]$RecentMachineIds = @{ 'mid-1' = [datetimeoffset]::UtcNow }
+            )
+            @{
+                LastSeen         = $LastSeen
+                BootTime         = $BootTime
+                PrevBootTime     = $PrevBootTime
+                MachineId        = 'mid-1'
+                Phase            = 'open'
+                PdfVersion       = $PdfVersion
+                LockdownMode     = 'RegistryLockdown'
+                ClockOffset      = [timespan]::FromMilliseconds(4)
+                RecentMachineIds = $RecentMachineIds
+            }
+        }
+    }
+
+    It 'flags nothing on a healthy device' {
+        $rows = Get-ConsoleDeviceRow -Devices @{ '01' = Get-ConsoleEntry } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -BeNullOrEmpty
+    }
+
+    It 'flags offline after 15 s without a heartbeat' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -LastSeen ([datetimeoffset]::UtcNow.AddSeconds(-16))
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Contain 'offline'
+    }
+
+    It 'does not flag offline at 14 s' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -LastSeen ([datetimeoffset]::UtcNow.AddSeconds(-14))
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Not -Contain 'offline'
+    }
+
+    It 'flags offline at exactly 15 s' {
+        $now = [datetimeoffset]::UtcNow
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -LastSeen $now.AddSeconds(-15)
+        } -Now $now
+        @($rows)[0].flags | Should -Contain 'offline'
+    }
+
+    It 'flags rebooted when the boot time changed between heartbeats' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -PrevBootTime ([datetimeoffset]'2026-03-09T07:00:00+00:00')
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Contain 'rebooted'
+    }
+
+    It 'does not flag rebooted when the boot time is unchanged' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -PrevBootTime ([datetimeoffset]'2026-03-10T08:00:00+00:00')
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Not -Contain 'rebooted'
+    }
+
+    It 'flags duplicate when two machineIds report one device in 60 s' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -RecentMachineIds @{
+                'mid-1' = [datetimeoffset]::UtcNow
+                'mid-2' = [datetimeoffset]::UtcNow.AddSeconds(-30)
+            }
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Contain 'duplicate'
+    }
+
+    It 'clears duplicate once the older machineId leaves the 60 s window' {
+        $rows = Get-ConsoleDeviceRow -Devices @{
+            '01' = Get-ConsoleEntry -RecentMachineIds @{
+                'mid-1' = [datetimeoffset]::UtcNow
+                'mid-2' = [datetimeoffset]::UtcNow.AddSeconds(-61)
+            }
+        } -Now ([datetimeoffset]::UtcNow)
+        @($rows)[0].flags | Should -Not -Contain 'duplicate'
+    }
+
+    It 'flags wrong-version on the device outside the majority' {
+        $rows = @(Get-ConsoleDeviceRow -Now ([datetimeoffset]::UtcNow) -Devices @{
+            '01' = Get-ConsoleEntry -PdfVersion 'v1'
+            '02' = Get-ConsoleEntry -PdfVersion 'v1'
+            '03' = Get-ConsoleEntry -PdfVersion 'v2'
+        })
+        ($rows | Where-Object { $_.device -eq '03' }).flags | Should -Contain 'wrong-version'
+        ($rows | Where-Object { $_.device -eq '01' }).flags | Should -Not -Contain 'wrong-version'
+    }
+
+    It 'orders rows by device number' {
+        $rows = @(Get-ConsoleDeviceRow -Now ([datetimeoffset]::UtcNow) -Devices @{
+            '03' = Get-ConsoleEntry
+            '01' = Get-ConsoleEntry
+            '02' = Get-ConsoleEntry
+        })
+        $rows[0].device | Should -Be '01'
+        $rows[1].device | Should -Be '02'
+        $rows[2].device | Should -Be '03'
+    }
+}

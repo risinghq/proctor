@@ -12,6 +12,7 @@ $kioskPort = 8472
 $kioskBase = "http://127.0.0.1:$kioskPort"
 $shareUser = 'proctor-share'
 $sharePassword = 'CI-Share-Read-Only-7'
+$consoleToken = 'CI-Console-Token-7'
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -25,6 +26,19 @@ function Get-KioskStatusCode {
     param([string]$Url)
     try {
         return [int](Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 10).StatusCode
+    }
+    catch {
+        return [int]$_.Exception.Response.StatusCode
+    }
+}
+
+function Get-ConsoleStatusCode {
+    param([string]$Body)
+    try {
+        Invoke-WebRequest -Uri "$consoleBase/heartbeat" -Method Post -Body $Body `
+            -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } `
+            -UseBasicParsing -TimeoutSec 10 | Out-Null
+        return 200
     }
     catch {
         return [int]$_.Exception.Response.StatusCode
@@ -80,6 +94,46 @@ New-SmbShare -Name $shareName -Path $shareDir -ReadAccess $shareUser -FullAccess
 $shareAccess = (Get-SmbShareAccess -Name $shareName).AccountName
 Assert-True (@($shareAccess | Where-Object { $_ -match 'Everyone|ANONYMOUS LOGON' }).Count -eq 0) 'share allows no Everyone or anonymous access'
 
+Write-Information ''
+Write-Information 'Checking console.ps1 rolls back a failed start...'
+$busyProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+$busyProbe.Start()
+$busyPort = $busyProbe.LocalEndpoint.Port
+$busyProbe.Stop()
+$busyRuleName = "ProctorConsole-$busyPort"
+$busyRuleDescription = 'pre-existing rule from RoundTrip'
+New-NetFirewallRule -DisplayName $busyRuleName -Description $busyRuleDescription `
+    -Direction Inbound -Action Allow -Protocol TCP -LocalPort $busyPort -Profile Private | Out-Null
+$squatter = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Any), $busyPort
+$squatter.Start()
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'console.ps1') `
+    -Port $busyPort -Token $consoleToken 2>&1 | Out-Null
+$busyExit = $LASTEXITCODE
+$squatter.Stop()
+try {
+    Assert-True ($busyExit -ne 0) 'console.ps1 exits nonzero when the port is taken'
+    Assert-True ($null -eq (Get-UrlAclReservation -Prefix "http://+:$busyPort/")) 'failed console start removes its URL reservation'
+    $keptBusyRules = @(Get-NetFirewallRule -DisplayName $busyRuleName -ErrorAction SilentlyContinue)
+    Assert-True ($keptBusyRules.Count -eq 1) 'pre-existing firewall rule survives a failed console start'
+    Assert-True ($keptBusyRules[0].Description -eq $busyRuleDescription) 'pre-existing firewall rule keeps its definition'
+    Assert-True (-not (Get-NetFirewallRule -DisplayName "$busyRuleName-*" -ErrorAction SilentlyContinue)) 'failed console start removes its session firewall rule'
+}
+finally {
+    Get-NetFirewallRule -DisplayName $busyRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
+
+Write-Information ''
+Write-Information 'Starting the console...'
+$consoleProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+$consoleProbe.Start()
+$consolePort = $consoleProbe.LocalEndpoint.Port
+$consoleProbe.Stop()
+# A test-only skew of ten minutes proves the laptops follow the console
+# clock: a window that opens in five local minutes reads as open to them.
+$consoleProcess = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600"
+$consoleBase = "http://127.0.0.1:$consolePort"
+
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
 @{
     server       = '127.0.0.1'
@@ -90,6 +144,8 @@ $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
     language     = 'en'
     shareUser    = $shareUser
     port         = $kioskPort
+    consoleUrl   = $consoleBase
+    consoleToken = $consoleToken
 } | ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
 
 $shareCredential = New-Object System.Management.Automation.PSCredential -ArgumentList $shareUser, $securePassword
@@ -392,6 +448,158 @@ $state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
 Assert-True ($state.phase -eq 'waiting') 'state is waiting after the future schedule lands'
 Assert-True ((Get-KioskStatusCode -Url "$kioskBase/exam.pdf") -eq 404) 'exam.pdf stays 404 on the future schedule'
 Remove-Item -Path (Join-Path $deviceDir 'exam.json') -Force
+
+Write-Information ''
+Write-Information 'Checking the console...'
+$ready = $false
+$deadline = (Get-Date).AddSeconds(20)
+do {
+    $rows = $null
+    try {
+        $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+    }
+    catch {
+        $rows = @()
+    }
+    if (@($rows | Where-Object { $_.device -eq '01' -and $_.phase }).Count -gt 0) {
+        $ready = $true
+    }
+    else {
+        Start-Sleep -Seconds 2
+    }
+} while (-not $ready -and (Get-Date) -lt $deadline)
+Assert-True $ready '/devices lists device 01 with its phase within 20 s'
+$state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
+Assert-True ($state.clockSource -eq 'console') '/state reports clockSource console'
+Assert-True (Test-Path 'C:\ProgramData\proctor\console.cred') 'console token stored encrypted'
+Assert-True ((Get-Content -Path 'C:\ProgramData\proctor\install.json' -Raw) -notmatch [regex]::Escape($consoleToken)) 'install.json holds no console token'
+
+$badBeat = @{
+    device       = '99'
+    machineId    = 'bad'
+    bootTime     = '2026-03-10T08:00:00Z'
+    phase        = 'none'
+    lockdownMode = 'RegistryLockdown'
+    sentAt       = '2026-03-10T09:00:00Z'
+}
+Assert-True ((Get-ConsoleStatusCode -Body ($badBeat | ConvertTo-Json -Compress)) -eq 400) 'heartbeat without pdfVersion gets 400'
+$badBeat['pdfVersion'] = @{}
+Assert-True ((Get-ConsoleStatusCode -Body ($badBeat | ConvertTo-Json -Compress)) -eq 400) 'heartbeat with non-string pdfVersion gets 400'
+$badBeat['pdfVersion'] = $null
+Assert-True ((Get-ConsoleStatusCode -Body ($badBeat | ConvertTo-Json -Compress)) -eq 200) 'heartbeat with null pdfVersion gets 200'
+
+Write-Information 'Checking the exam follows the console clock...'
+Write-ExamJson -OpensAt (Get-Date).AddMinutes(5) -ClosesAt (Get-Date).AddMinutes(65)
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
+Assert-True ($state.phase -eq 'open') 'a schedule five minutes ahead reads open on the console clock'
+Remove-Item -Path (Join-Path $deviceDir 'exam.json') -Force
+
+Write-Information 'Checking the console flags a silent laptop...'
+Stop-ScheduledTask -TaskName "ExamServer-$userName"
+$offline = $false
+$deadline = (Get-Date).AddSeconds(30)
+do {
+    $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+    $device = $rows | Where-Object { $_.device -eq '01' }
+    if ($device -and $device.flags -contains 'offline') {
+        $offline = $true
+    }
+    else {
+        Start-Sleep -Seconds 2
+    }
+} while (-not $offline -and (Get-Date) -lt $deadline)
+Assert-True $offline 'offline flag appears when heartbeats stop'
+$consoleRuleName = "ProctorConsole-$consolePort"
+$consoleRuleDescription = 'pre-existing rule from RoundTrip during shutdown'
+New-NetFirewallRule -DisplayName $consoleRuleName -Description $consoleRuleDescription `
+    -Direction Inbound -Action Allow -Protocol TCP -LocalPort $consolePort -Profile Private | Out-Null
+Stop-Process -Id $consoleProcess.Id -Force
+$keptConsoleRules = @(Get-NetFirewallRule -DisplayName $consoleRuleName -ErrorAction SilentlyContinue)
+Assert-True ($keptConsoleRules.Count -eq 1) 'console shutdown preserves a pre-existing firewall rule'
+Assert-True ($keptConsoleRules[0].Description -eq $consoleRuleDescription) 'console shutdown preserves the existing firewall rule definition'
+
+# A request counter keeps the old console's port answering through the
+# reinstall: a dead endpoint could not prove the server stopped POSTing.
+$script:oldBeats = [hashtable]::Synchronized(@{
+    Count    = 0
+    Ready    = $false
+    Error    = $null
+    Stop     = $false
+    listener = $null
+})
+$counterRunspace = [runspacefactory]::CreateRunspace()
+$counterRunspace.Open()
+$counterRunspace.SessionStateProxy.SetVariable('oldBeats', $script:oldBeats)
+$counterRunspace.SessionStateProxy.SetVariable('oldPort', $consolePort)
+$counterPs = [powershell]::Create()
+$counterPs.Runspace = $counterRunspace
+[void]$counterPs.AddScript({
+    try {
+        $l = New-Object System.Net.HttpListener
+        $l.Prefixes.Add("http://+:$oldPort/")
+        $l.Start()
+        $oldBeats['listener'] = $l
+        $oldBeats['Ready'] = $true
+        while ($l.IsListening) {
+            $ctx = $l.GetContext()
+            $oldBeats['Count'] = $oldBeats['Count'] + 1
+            $ctx.Response.StatusCode = 200
+            $ctx.Response.Close()
+        }
+    }
+    catch {
+        if (-not $oldBeats['Stop']) {
+            $oldBeats['Error'] = $_.Exception.Message
+        }
+    }
+})
+$counterInvoke = $counterPs.BeginInvoke()
+$deadline = (Get-Date).AddSeconds(10)
+while (-not $script:oldBeats['Ready'] -and -not $script:oldBeats['Error'] -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+}
+if ($script:oldBeats['Error']) {
+    throw "counter ready failed: $($script:oldBeats['Error'])"
+}
+Assert-True ($script:oldBeats['Ready']) 'counter ready'
+Invoke-WebRequest -Uri "$consoleBase/heartbeat" -Method Post -Body '{}' `
+    -UseBasicParsing -TimeoutSec 10 | Out-Null
+Assert-True ($script:oldBeats['Count'] -eq 1) 'probe POST reaches the old console'
+$script:oldBeats['Count'] = 0
+
+Write-Information ''
+Write-Information 'Reinstalling without console settings...'
+Get-Content -Path $configPath -Raw | ConvertFrom-Json |
+    Select-Object -Property * -ExcludeProperty consoleUrl, consoleToken |
+    ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'install.ps1') `
+    -Config $configPath
+Assert-True ($LASTEXITCODE -eq 0) 'reinstall without console settings exits 0'
+Assert-True (-not (Test-Path 'C:\ProgramData\proctor\console.json')) 'reinstall drops console.json'
+Assert-True (-not (Test-Path 'C:\ProgramData\proctor\console.cred')) 'reinstall drops console.cred'
+Start-ScheduledTask -TaskName "ExamServer-$userName"
+$up = $false
+$deadline = (Get-Date).AddSeconds(20)
+while (-not $up -and (Get-Date) -lt $deadline) {
+    if ((Get-KioskStatusCode -Url "$kioskBase/state") -eq 200) { $up = $true } else { Start-Sleep -Seconds 1 }
+}
+Assert-True $up 'kiosk server is back after the reinstall'
+$state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
+Assert-True ($state.clockSource -eq 'local') 'server falls back to the local clock with no console configured'
+Start-Sleep -Seconds 8
+Assert-True ($script:oldBeats['Count'] -eq 0) 'no heartbeat reaches the old console after the reinstall'
+$script:oldBeats['Stop'] = $true
+if ($script:oldBeats['listener']) {
+    $script:oldBeats['listener'].Stop()
+    $script:oldBeats['listener'].Close()
+}
+$counterPs.EndInvoke($counterInvoke) | Out-Null
+$counterPs.Dispose()
+$counterRunspace.Close()
+$counterRunspace.Dispose()
+& netsh.exe http delete urlacl "url=http://+:$consolePort/" | Out-Null
+Get-NetFirewallRule -DisplayName "ProctorConsole-$consolePort*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 Write-Information ''
 Write-Information 'Checking the sync task fails without share access...'
