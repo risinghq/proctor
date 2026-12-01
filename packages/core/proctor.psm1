@@ -390,6 +390,7 @@ function Read-ConsoleHeartbeat {
         BootTime     = ConvertFrom-Iso8601 -Value $spec.bootTime -Name 'bootTime'
         Phase        = [string]$spec.phase
         PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
+        PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
         LockdownMode = [string]$spec.lockdownMode
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
@@ -477,6 +478,7 @@ function Get-ConsoleDeviceRow {
             lastSeen     = $entry.LastSeen.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
             phase        = $entry.Phase
             pdfVersion   = $entry.PdfVersion
+            publicationId = $entry.PublicationId
             lockdownMode = $entry.LockdownMode
             machineId    = $entry.MachineId
             clockOffset  = [math]::Round($entry.ClockOffset.TotalSeconds, 1)

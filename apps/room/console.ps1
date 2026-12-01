@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)]
     [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
     [string]$Token,
-    [int]$ClockSkewSeconds = 0
+    [int]$ClockSkewSeconds = 0,
+    [string]$SharePath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,6 +84,15 @@ $page = @'
 </head>
 <body>
     <h1>proctor console</h1>
+    <form id="publish">
+        <label>PDF <input id="pdf" type="file" accept="application/pdf" required></label>
+        <label>Title <input id="title" required></label>
+        <label>Opens <input id="opens" type="datetime-local" required></label>
+        <label>Closes <input id="closes" type="datetime-local" required></label>
+        <label>Device folders (comma separated) <input id="folders" placeholder="Device 01, Device 02" required></label>
+        <button type="submit">Publish</button>
+        <p id="publish-result" role="status"></p>
+    </form>
     <table>
         <thead>
             <tr>
@@ -98,7 +108,28 @@ $page = @'
         <tbody id="rows"></tbody>
     </table>
     <script>
+        document.getElementById('publish').addEventListener('submit', async function(event) {
+            event.preventDefault();
+            const result = document.getElementById('publish-result');
+            const file = document.getElementById('pdf').files[0];
+            if (file.size > 20 * 1024 * 1024) { result.textContent = 'PDF exceeds 20 MB.'; return; }
+            const reader = new FileReader();
+            reader.onload = async function() {
+                try {
+                    const response = await fetch('/publish', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Proctor-Session': '__SESSION__' },
+                        body: JSON.stringify({ pdf: reader.result.split(',')[1], title: document.getElementById('title').value,
+                            opensAt: new Date(document.getElementById('opens').value).toISOString(),
+                            closesAt: new Date(document.getElementById('closes').value).toISOString(),
+                            folders: document.getElementById('folders').value.split(',').map(function(x) { return x.trim(); }) })
+                    });
+                    result.textContent = await response.text();
+                } catch (error) { result.textContent = 'Publication failed: ' + error.message; }
+            };
+            reader.readAsDataURL(file);
+        });
         function ago(iso) {
+            if (!iso) return 'never';
             const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
             return seconds + ' s ago';
         }
@@ -145,6 +176,8 @@ $page = @'
 </html>
 '@
 
+$sessionKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$page = $page.Replace('__SESSION__', $sessionKey)
 $prefix = "http://+:$Port/"
 $ruleName = "ProctorConsole-$Port"
 $sessionRuleName = "$ruleName-$PID"
@@ -155,6 +188,7 @@ $sessionRuleName = "$ruleName-$PID"
 # piece of that state is created inside the try so a failed start still runs
 # the rollback for whatever did get created.
 $devices = @{}
+$expectedVersions = @{}
 $listener = $null
 $listenerStarted = $false
 $createdAcl = $false
@@ -210,6 +244,7 @@ try {
                 $entry.MachineId = $beat.MachineId
                 $entry.Phase = $beat.Phase
                 $entry.PdfVersion = $beat.PdfVersion
+                $entry.PublicationId = $beat.PublicationId
                 $entry.LockdownMode = $beat.LockdownMode
                 $entry.LastSeen = $now
                 $entry.ClockOffset = $now - $beat.SentAt
@@ -220,8 +255,63 @@ try {
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($reply)) `
                     -ContentType 'application/json; charset=utf-8'
             }
+            elseif ($method -eq 'POST' -and $path -eq '/publish') {
+                $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
+                $origin = $context.Request.Headers['Origin']
+                $expectedOrigin = $context.Request.Url.GetLeftPart([System.UriPartial]::Authority)
+                if (-not $context.Request.IsLocal -or -not $localHost -or
+                    $origin -cne $expectedOrigin -or $context.Request.Headers['X-Proctor-Session'] -cne $sessionKey) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                if (-not $SharePath -or $context.Request.ContentLength64 -lt 1 -or
+                    $context.Request.ContentLength64 -gt 30000000) {
+                    Send-ConsoleResponse -Context $context -StatusCode 400 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes('Set -SharePath and select a PDF under 20 MB.'))
+                    continue
+                }
+                $temporaryPdf = Join-Path ([IO.Path]::GetTempPath()) ("proctor-$([guid]::NewGuid().ToString('N')).pdf")
+                try {
+                    $reader = New-Object IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
+                    try { $publication = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+                    [IO.File]::WriteAllBytes($temporaryPdf, [Convert]::FromBase64String($publication.pdf))
+                    $result = & (Join-Path $PSScriptRoot 'publish.ps1') -Pdf $temporaryPdf -SharePath $SharePath `
+                        -DeviceFolder $publication.folders -Title $publication.title `
+                        -OpensAt ([datetimeoffset]::Parse($publication.opensAt)) `
+                        -ClosesAt ([datetimeoffset]::Parse($publication.closesAt))
+                    $publicationId = ($result | Select-Object -First 1).Split(' ')[-1]
+                    foreach ($folder in $publication.folders) {
+                        $expectedVersions[([string]$folder).Substring(([string]$folder).Length - 2)] = $publicationId
+                    }
+                    Send-ConsoleResponse -Context $context -StatusCode 200 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes(($result -join "`n")))
+                }
+                catch {
+                    Send-ConsoleResponse -Context $context -StatusCode 400 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                }
+                finally { Remove-Item -LiteralPath $temporaryPdf -Force -ErrorAction SilentlyContinue }
+            }
             elseif ($method -eq 'GET' -and $path -eq '/devices') {
-                $rows = Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow)
+                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                $rows = @(Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow))
+                foreach ($device in $expectedVersions.Keys) {
+                    if (-not $devices.ContainsKey($device)) {
+                        $rows += [pscustomobject]@{ device = $device; lastSeen = $null; phase = $null
+                            pdfVersion = $null; publicationId = $null; lockdownMode = $null; machineId = $null; clockOffset = 0
+                            flags = @('offline') }
+                    }
+                }
+                foreach ($row in $rows) {
+                    $expected = $expectedVersions[$row.device]
+                    if ($expected -and $row.publicationId -ne $expected) {
+                        $row.flags = @($row.flags) + 'publication-pending'
+                    }
+                    if ($row.phase -eq 'error') { $row.flags = @($row.flags) + 'schedule-error' }
+                }
                 $json = ConvertTo-Json -InputObject @($rows) -Compress
                 if (-not $json) { $json = '[]' }
                 Send-ConsoleResponse -Context $context -StatusCode 200 `
@@ -229,6 +319,10 @@ try {
                     -ContentType 'application/json; charset=utf-8'
             }
             elseif ($method -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
+                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
                 Send-ConsoleResponse -Context $context -StatusCode 200 `
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($page)) `
                     -ContentType 'text/html; charset=utf-8'

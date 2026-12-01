@@ -51,7 +51,7 @@ $script:lastBadJson = $null
 # console every 5 s on its own runspace, so a slow or dead console can never
 # block a page request. The shared table carries the last computed clock
 # offset back and the current phase and PDF version forward.
-$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null })
+$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null })
 $heartbeat = $null
 $heartbeatRunspace = $null
 $consolePath = Join-Path $DataDir 'console.json'
@@ -90,6 +90,7 @@ if (Test-Path $consolePath) {
                         bootTime     = $beat.BootTime.ToUniversalTime().ToString('o')
                         phase        = $beat.Shared.Phase
                         pdfVersion   = $beat.Shared.PdfVersion
+                        publicationId = $beat.Shared.PublicationId
                         lockdownMode = $beat.Lockdown
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
@@ -151,6 +152,10 @@ function Get-KioskState {
         $script:pdfVersionKey = $null
     }
     $script:beat.PdfVersion = $script:pdfVersion
+    $publicationPath = if ($VersionDir) { Join-Path $VersionDir 'publication.txt' } else { $null }
+    $script:beat.PublicationId = if ($publicationPath -and (Test-Path $publicationPath)) {
+        (Get-Content $publicationPath -Raw).Trim()
+    } else { $null }
     return $state
 }
 

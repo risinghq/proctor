@@ -1,11 +1,11 @@
 # Console
 
 ```powershell
-.\apps\room\console.ps1 -Port 8480 -Token <secret>
+.\apps\room\console.ps1 -Port 8480 -Token <secret> -SharePath C:\ExamShare
 ```
 
-Run as administrator on one Windows PC in the room. The page at
-`http://<that-pc>:<port>/` shows every laptop that checks in. Each laptop's
+Run as administrator on one Windows PC in the room. Open the page on the console PC at
+`http://localhost:<port>/`. The page shows every laptop that checks in. Each laptop's
 exam window follows this machine's clock, not its own.
 
 ## Requirements
@@ -14,6 +14,15 @@ exam window follows this machine's clock, not its own.
 - Administrator rights, for the URL reservation and the firewall rule.
 - The laptops installed with `consoleUrl` and `consoleToken` — see
   [Install](install.md).
+
+## Publish an exam
+
+Choose a PDF, title, opening and closing time, and the device folders in the
+room page. Use the folder names on the share, separated by commas. Select
+Publish. The page reports success or the device where publication stopped. If it stops,
+fix the error and publish again. Laptops sync once a minute.
+
+The room page and publication endpoint accept requests from the console PC only.
 
 ## What it does
 
@@ -32,6 +41,8 @@ laptop's estimate; near zero is healthy.
 - `rebooted`: the boot time changed since the last heartbeat.
 - `duplicate`: two machine ids for one device number in the last 60 s.
 - `wrong-version`: the PDF version differs from the majority.
+- `publication-pending`: the device has not reported the published PDF and schedule.
+- `schedule-error`: the laptop reports an invalid schedule.
 
 ## Clock
 
@@ -41,6 +52,6 @@ has arrived yet. Stopping the console does not stop an exam in progress.
 
 ## State
 
-The device table lives in memory only. Restarting the console starts from
-empty; laptops reappear within seconds. `-ClockSkewSeconds` adds a fixed
+The device table and expected publication versions live in memory only.
+Restarting the console starts from empty; laptops reappear within seconds. `-ClockSkewSeconds` adds a fixed
 skew to the reported time and exists for tests.

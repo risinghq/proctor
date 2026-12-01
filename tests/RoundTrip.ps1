@@ -136,7 +136,7 @@ $consoleProbe.Stop()
 # A test-only skew of ten minutes proves the laptops follow the console
 # clock: a window that opens in five local minutes reads as open to them.
 $consoleProcess = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600"
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600 -SharePath `"$shareDir`""
 $consoleBase = "http://127.0.0.1:$consolePort"
 
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
@@ -500,6 +500,43 @@ $state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
 Assert-True ($state.phase -eq 'open') 'a schedule five minutes ahead reads open on the console clock'
 Remove-Item -Path (Join-Path $deviceDir 'exam.json') -Force
 
+Write-Information 'Publishing from the room console...'
+$page = (Invoke-WebRequest -Uri "$consoleBase/" -UseBasicParsing).Content
+$match = [regex]::Match($page, "'X-Proctor-Session': '([0-9a-f]+)'")
+Assert-True $match.Success 'room page carries a session key'
+$publication = @{
+    pdf = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
+    title = 'Console exam'
+    opensAt = ([datetimeoffset]::Now.AddMinutes(-5)).ToString('o')
+    closesAt = ([datetimeoffset]::Now.AddMinutes(30)).ToString('o')
+    folders = @('Device 01')
+} | ConvertTo-Json -Compress
+try {
+    Invoke-WebRequest -Uri "$consoleBase/publish" -Method Post -Body $publication -ContentType 'application/json' `
+        -Headers @{ Origin = 'http://attacker.invalid'; 'X-Proctor-Session' = $match.Groups[1].Value } -UseBasicParsing | Out-Null
+    throw 'cross-origin publication was accepted'
+}
+catch {
+    Assert-True ([int]$_.Exception.Response.StatusCode -eq 403) 'console rejects a cross-origin publication'
+}
+$result = Invoke-WebRequest -Uri "$consoleBase/publish" -Method Post -Body $publication -ContentType 'application/json' `
+    -Headers @{ Origin = $consoleBase; 'X-Proctor-Session' = $match.Groups[1].Value } -UseBasicParsing
+Assert-True ($result.StatusCode -eq 200) 'console accepts a local publication'
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$published = Get-Content (Join-Path (Get-CurrentExamDir) 'exam.json') -Raw | ConvertFrom-Json
+Assert-True ($published.title -eq 'Console exam') 'console publication reaches the laptop'
+$publicationId = (Get-Content (Join-Path (Get-CurrentExamDir) 'publication.txt') -Raw).Trim()
+Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10 | Out-Null
+$reported = $false
+$deadline = (Get-Date).AddSeconds(20)
+do {
+    $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+    $device = $rows | Where-Object { $_.device -eq '01' }
+    $reported = $device.publicationId -eq $publicationId -and $device.flags -notcontains 'publication-pending'
+    if (-not $reported) { Start-Sleep -Seconds 1 }
+} while (-not $reported -and (Get-Date) -lt $deadline)
+Assert-True $reported 'console confirms the exact publication on the laptop'
+
 Write-Information 'Checking the console flags a silent laptop...'
 Stop-ScheduledTask -TaskName "ExamServer-$userName"
 $offline = $false
@@ -621,6 +658,16 @@ $examDir = Get-CurrentExamDir
 Assert-True ($null -ne $examDir -and (Test-Path (Join-Path $examDir 'Exam.pdf'))) 'Exam.pdf survives an unreachable share'
 
 Install-ShareCredential -Credential $shareCredential -DataDir 'C:\ProgramData\proctor'
+
+Write-Information 'Publishing an exam as one version...'
+& (Join-Path $root 'apps\room\publish.ps1') -Pdf $fixture -SharePath $shareDir `
+    -DeviceFolder 'Device 01' -Title 'Published exam' `
+    -OpensAt ([datetimeoffset]::Now.AddMinutes(-5)) -ClosesAt ([datetimeoffset]::Now.AddMinutes(30))
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$examDir = Get-CurrentExamDir
+Assert-True ((Get-FileHash (Join-Path $examDir 'Exam.pdf')).Hash -eq (Get-FileHash $fixture).Hash) 'published PDF reaches laptop'
+$published = Get-Content (Join-Path $examDir 'exam.json') -Raw | ConvertFrom-Json
+Assert-True ($published.title -eq 'Published exam') 'published schedule reaches laptop with the PDF'
 
 Write-Information ''
 Write-Information 'Checking uninstall refuses a corrupt install record...'

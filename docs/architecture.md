@@ -22,6 +22,15 @@ that touches the system.
 - `C:\ProgramData\proctor\exam\current.txt` — points to the current
   version folder; swapped atomically after a version is complete.
 
+## Share publication
+
+The console writes the PDF and schedule into a new immutable folder under
+`publications/<id>` for each device. It then atomically replaces that device's
+`publication.txt` pointer. The sync reads the pointer once and copies both
+files from that folder. An invalid pointer or incomplete folder fails the sync
+and leaves the laptop's current version intact. Publication across devices is
+sequential; a failure can leave earlier devices on the new version.
+
 ## The sync
 
 The sync task runs [src/sync-exam.ps1](../apps/laptop/src/sync-exam.ps1) as SYSTEM

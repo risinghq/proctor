@@ -1056,3 +1056,34 @@ Describe 'Get-ConsoleDeviceRow' {
         $rows[2].device | Should -Be '03'
     }
 }
+
+Describe 'Room publication' {
+    BeforeEach {
+        $share = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -Path (Join-Path $share 'Device 01') -ItemType Directory -Force | Out-Null
+    }
+
+    It 'publishes a complete PDF and schedule, then switches to the next version' {
+        $publish = Join-Path $PSScriptRoot '..\apps\room\publish.ps1'
+        $pdf = Join-Path $PSScriptRoot 'fixtures\exam.pdf'
+        $opens = [datetimeoffset]::Now.AddMinutes(5)
+        $closes = $opens.AddHours(1)
+        & $publish -Pdf $pdf -SharePath $share -DeviceFolder 'Device 01' -Title 'First' -OpensAt $opens -ClosesAt $closes
+        $device = Join-Path $share 'Device 01'
+        $first = Get-Content (Join-Path $device 'publication.txt') -Raw
+        & $publish -Pdf $pdf -SharePath $share -DeviceFolder 'Device 01' -Title 'Second' -OpensAt $opens -ClosesAt $closes
+        $second = Get-Content (Join-Path $device 'publication.txt') -Raw
+        $second | Should -Not -Be $first
+        $version = Join-Path (Join-Path $device 'publications') $second
+        (Get-FileHash (Join-Path $version 'Exam.pdf')).Hash | Should -Be (Get-FileHash $pdf).Hash
+        (Get-Content (Join-Path $version 'exam.json') -Raw | ConvertFrom-Json).title | Should -Be 'Second'
+    }
+
+    It 'rejects an invalid device before changing any device' {
+        $publish = Join-Path $PSScriptRoot '..\apps\room\publish.ps1'
+        $pdf = Join-Path $PSScriptRoot 'fixtures\exam.pdf'
+        { & $publish -Pdf $pdf -SharePath $share -DeviceFolder @('Device 01', '../escape') -Title 'Exam' `
+            -OpensAt ([datetimeoffset]::Now) -ClosesAt ([datetimeoffset]::Now.AddHours(1)) } | Should -Throw
+        Test-Path (Join-Path $share 'Device 01/publication.txt') | Should -BeFalse
+    }
+}
