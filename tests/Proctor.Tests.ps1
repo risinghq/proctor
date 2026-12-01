@@ -1033,6 +1033,14 @@ Describe 'Get-ConsoleDeviceRow' {
         ($rows | Where-Object { $_.device -eq '01' }).flags | Should -Not -Contain 'wrong-version'
     }
 
+    It 'does not flag a version when the reported versions are tied' {
+        $rows = @(Get-ConsoleDeviceRow -Now ([datetimeoffset]::UtcNow) -Devices @{
+            '01' = Get-ConsoleEntry -PdfVersion 'v1'
+            '02' = Get-ConsoleEntry -PdfVersion 'v2'
+        })
+        $rows.flags | Should -Not -Contain 'wrong-version'
+    }
+
     It 'orders rows by device number' {
         $rows = @(Get-ConsoleDeviceRow -Now ([datetimeoffset]::UtcNow) -Devices @{
             '03' = Get-ConsoleEntry

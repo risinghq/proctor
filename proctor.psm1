@@ -457,8 +457,14 @@ function Get-ConsoleDeviceRow {
             $counts[$entry.PdfVersion] = 1 + [int]$counts[$entry.PdfVersion]
         }
     }
-    $majority = $counts.GetEnumerator() | Sort-Object -Property Value -Descending |
-        Select-Object -First 1 -ExpandProperty Key
+    $orderedCounts = @($counts.GetEnumerator() | Sort-Object -Property Value -Descending)
+    $majority = if ($orderedCounts.Count -gt 0 -and
+        ($orderedCounts.Count -eq 1 -or $orderedCounts[0].Value -gt $orderedCounts[1].Value)) {
+        $orderedCounts[0].Key
+    }
+    else {
+        $null
+    }
 
     $rows = foreach ($device in ($Devices.Keys | Sort-Object)) {
         $entry = $Devices[$device]
