@@ -8,6 +8,9 @@ Drop the PDF on the share:
 
 (`Device 01` when the laptop is installed with `-Language en`.)
 
+The [console](console.md) can publish the PDF and schedule together to the
+selected device folders.
+
 ## The share layout
 
 One folder per device, named `Dispositivo <NN>` or `Device <NN>` from the
@@ -19,7 +22,8 @@ device number. The folder holds:
   [The exam window](exam-window.md).
 
 To publish an exam, drop the PDF in the folder. To withdraw it, delete the
-file there.
+file there. If the console has published a version, the sync follows the
+`publication.txt` pointer instead of the files at the folder root.
 
 ## How the sync runs
 

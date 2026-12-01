@@ -51,7 +51,7 @@ $script:lastBadJson = $null
 # console every 5 s on its own runspace, so a slow or dead console can never
 # block a page request. The shared table carries the last computed clock
 # offset back and the current phase and PDF version forward.
-$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null })
+$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null })
 $heartbeat = $null
 $heartbeatRunspace = $null
 $consolePath = Join-Path $DataDir 'console.json'
@@ -62,6 +62,18 @@ if (Test-Path $consolePath) {
     catch {
         $consoleSpec = $null
         Write-ServerLog 'WARN' "console.json is malformed; heartbeats are off: $($_.Exception.Message)"
+    }
+    if ($consoleSpec.url) {
+        try {
+            $consoleUri = [uri]$consoleSpec.url
+            if ($consoleUri.Scheme -ne 'https' -and ($consoleUri.Scheme -ne 'http' -or -not $consoleUri.IsLoopback)) {
+                throw 'Remote console URLs must use HTTPS'
+            }
+        }
+        catch {
+            Write-ServerLog 'ERROR' "Console URL rejected: $($_.Exception.Message)"
+            $consoleSpec.url = $null
+        }
     }
     $consoleToken = Read-ConsoleToken -DataDir $DataDir
     if ($consoleSpec.url -and $consoleToken) {
@@ -75,6 +87,7 @@ if (Test-Path $consolePath) {
             MachineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
             BootTime  = [datetimeoffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime
             Lockdown  = Get-LockdownMode -EditionId (Get-WindowsEditionId)
+            SyncTask  = [string]$consoleSpec.syncTask
             Shared    = $script:beat
             Module    = Join-Path $PSScriptRoot 'proctor.psm1'
             LogFile   = $logFile
@@ -84,13 +97,25 @@ if (Test-Path $consolePath) {
             while ($true) {
                 try {
                     $sentAt = [datetimeoffset]::Now
+                    $syncStatus = 'unknown'
+                    if ($beat.SyncTask) {
+                        try {
+                            $task = Get-ScheduledTask -TaskName $beat.SyncTask -ErrorAction Stop
+                            $info = Get-ScheduledTaskInfo -TaskName $beat.SyncTask -ErrorAction Stop
+                            $syncStatus = if ($task.State -eq 'Running' -or $info.LastTaskResult -eq 267009) { 'running' }
+                                elseif ($info.LastRunTime.Year -lt 2000) { 'unknown' }
+                                elseif ($info.LastTaskResult -eq 0) { 'ok' } else { 'error' }
+                        } catch { $syncStatus = 'unknown' }
+                    }
                     $body = @{
                         device       = $beat.Device
                         machineId    = $beat.MachineId
                         bootTime     = $beat.BootTime.ToUniversalTime().ToString('o')
                         phase        = $beat.Shared.Phase
                         pdfVersion   = $beat.Shared.PdfVersion
+                        publicationId = $beat.Shared.PublicationId
                         lockdownMode = $beat.Lockdown
+                        syncStatus   = $syncStatus
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
                     $reply = Invoke-RestMethod -Method Post -Uri $beat.Url -Body $body `
@@ -151,6 +176,10 @@ function Get-KioskState {
         $script:pdfVersionKey = $null
     }
     $script:beat.PdfVersion = $script:pdfVersion
+    $publicationPath = if ($VersionDir) { Join-Path $VersionDir 'publication.txt' } else { $null }
+    $script:beat.PublicationId = if ($publicationPath -and (Test-Path $publicationPath)) {
+        (Get-Content $publicationPath -Raw).Trim()
+    } else { $null }
     return $state
 }
 

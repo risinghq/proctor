@@ -3,15 +3,27 @@
 param(
     [int]$Port = 8480,
     [Parameter(Mandatory)]
-    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
-    [string]$Token,
-    [int]$ClockSkewSeconds = 0
+    [string]$TokensFile,
+    [int]$ClockSkewSeconds = 0,
+    [string]$SharePath,
+    [int]$TlsPort = 8481,
+    [string]$CertificateThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
 Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
+
+$tokenData = Get-Content -LiteralPath $TokensFile -Raw -ErrorAction Stop | ConvertFrom-Json
+$deviceTokens = @{}
+foreach ($property in $tokenData.PSObject.Properties) {
+    if ($property.Name -notmatch '^[0-9]{2}$' -or $property.Value -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($property.Value)) { throw 'Invalid device token file.' }
+    if ($deviceTokens.Values -ccontains $property.Value) { throw 'Device tokens must be unique.' }
+    $deviceTokens[$property.Name] = $property.Value
+}
+if ($deviceTokens.Count -eq 0) { throw 'The device token file is empty.' }
 
 function Send-ConsoleResponse {
     param(
@@ -83,6 +95,17 @@ $page = @'
 </head>
 <body>
     <h1>proctor console</h1>
+    <form id="publish">
+        <label>PDF <input id="pdf" type="file" accept="application/pdf" required></label>
+        <label>Title <input id="title" required></label>
+        <label>Opens <input id="opens" type="datetime-local" step="1" required></label>
+        <label>Closes <input id="closes" type="datetime-local" step="1" required></label>
+        <label>Device folders (comma separated) <input id="folders" placeholder="Device 01, Device 02" required></label>
+        <button type="submit">Publish schedule</button>
+        <button type="button" id="start-now">Start now</button>
+        <button type="button" id="close-now">Close now</button>
+        <p id="publish-result" role="status"></p>
+    </form>
     <table>
         <thead>
             <tr>
@@ -98,7 +121,42 @@ $page = @'
         <tbody id="rows"></tbody>
     </table>
     <script>
+        function localTime(date) {
+            return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        }
+        document.getElementById('start-now').addEventListener('click', function() {
+            document.getElementById('opens').value = localTime(new Date());
+            document.getElementById('publish').requestSubmit();
+        });
+        document.getElementById('close-now').addEventListener('click', function() {
+            const now = new Date();
+            const opens = document.getElementById('opens');
+            if (!opens.value || new Date(opens.value) >= now) opens.value = localTime(new Date(now.getTime() - 60000));
+            document.getElementById('closes').value = localTime(now);
+            document.getElementById('publish').requestSubmit();
+        });
+        document.getElementById('publish').addEventListener('submit', async function(event) {
+            event.preventDefault();
+            const result = document.getElementById('publish-result');
+            const file = document.getElementById('pdf').files[0];
+            if (file.size > 20 * 1024 * 1024) { result.textContent = 'PDF exceeds 20 MB.'; return; }
+            const reader = new FileReader();
+            reader.onload = async function() {
+                try {
+                    const response = await fetch('/publish', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Proctor-Session': '__SESSION__' },
+                        body: JSON.stringify({ pdf: reader.result.split(',')[1], title: document.getElementById('title').value,
+                            opensAt: new Date(document.getElementById('opens').value).toISOString(),
+                            closesAt: new Date(document.getElementById('closes').value).toISOString(),
+                            folders: document.getElementById('folders').value.split(',').map(function(x) { return x.trim(); }) })
+                    });
+                    result.textContent = await response.text();
+                } catch (error) { result.textContent = 'Publication failed: ' + error.message; }
+            };
+            reader.readAsDataURL(file);
+        });
         function ago(iso) {
+            if (!iso) return 'never';
             const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
             return seconds + ' s ago';
         }
@@ -145,6 +203,8 @@ $page = @'
 </html>
 '@
 
+$sessionKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$page = $page.Replace('__SESSION__', $sessionKey)
 $prefix = "http://+:$Port/"
 $ruleName = "ProctorConsole-$Port"
 $sessionRuleName = "$ruleName-$PID"
@@ -155,11 +215,32 @@ $sessionRuleName = "$ruleName-$PID"
 # piece of that state is created inside the try so a failed start still runs
 # the rollback for whatever did get created.
 $devices = @{}
+$expectedVersions = @{}
 $listener = $null
 $listenerStarted = $false
 $createdAcl = $false
-$createdRule = $null
+$createdTlsRule = $null
+$createdTlsAcl = $false
+$createdTlsBinding = $false
+$tlsPrefix = "https://+:$TlsPort/"
+$tlsAddress = "0.0.0.0:$TlsPort"
 try {
+    if ($CertificateThumbprint) {
+        if ($TlsPort -eq $Port) { throw 'The TLS port must differ from the room page port.' }
+        if ($CertificateThumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid certificate thumbprint.' }
+        $certificate = Get-Item "Cert:\LocalMachine\My\$CertificateThumbprint" -ErrorAction Stop
+        if (-not $certificate.HasPrivateKey) { throw 'The TLS certificate needs a private key.' }
+        if (Get-UrlAclReservation -Prefix $tlsPrefix) { throw "The TLS URL is already reserved: $tlsPrefix" }
+        $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+        & netsh.exe http add urlacl "url=$tlsPrefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not reserve $tlsPrefix" }
+        $createdTlsAcl = $true
+        & netsh.exe http add sslcert "ipport=$tlsAddress" "certhash=$CertificateThumbprint" 'appid={5f6d3d94-b7af-4499-b19d-b3c0959fc7ac}' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not bind the TLS certificate to $tlsAddress" }
+        $createdTlsBinding = $true
+        $createdTlsRule = New-NetFirewallRule -DisplayName "$sessionRuleName-TLS" -Direction Inbound -Action Allow `
+            -Protocol TCP -LocalPort $TlsPort -Profile Private
+    }
     if (-not (Get-UrlAclReservation -Prefix $prefix)) {
         $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
         & netsh.exe http add urlacl "url=$prefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
@@ -169,11 +250,9 @@ try {
         $createdAcl = $true
     }
 
-    $createdRule = New-NetFirewallRule -DisplayName $sessionRuleName -Direction Inbound -Action Allow `
-        -Protocol TCP -LocalPort $Port -Profile Private
-
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add($prefix)
+    if ($CertificateThumbprint) { $listener.Prefixes.Add($tlsPrefix) }
     $listener.Start()
     $listenerStarted = $true
     Write-Information "console listening on $prefix (devices page: http://localhost:$Port/)"
@@ -184,8 +263,12 @@ try {
             $method = $context.Request.HttpMethod
             $path = $context.Request.Url.AbsolutePath
             if ($method -eq 'POST' -and $path -eq '/heartbeat') {
-                if (-not (Test-ConsoleAuthorization -Header $context.Request.Headers['Authorization'] -Token $Token)) {
-                    Send-ConsoleResponse -Context $context -StatusCode 401
+                if (-not $context.Request.IsSecureConnection -and -not $context.Request.IsLocal) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                if ($context.Request.ContentLength64 -lt 1 -or $context.Request.ContentLength64 -gt 16384) {
+                    Send-ConsoleResponse -Context $context -StatusCode 400
                     continue
                 }
                 $reader = New-Object System.IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
@@ -199,17 +282,26 @@ try {
                         -Bytes ([System.Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
                     continue
                 }
+                $deviceToken = $deviceTokens[$beat.Device]
+                if (-not $deviceToken -or -not (Test-ConsoleAuthorization -Header $context.Request.Headers['Authorization'] -Token $deviceToken)) {
+                    Send-ConsoleResponse -Context $context -StatusCode 401
+                    continue
+                }
                 $now = [datetimeoffset]::UtcNow
                 $entry = $devices[$beat.Device]
                 if ($null -eq $entry) {
                     $entry = @{ RecentMachineIds = @{} }
                     $devices[$beat.Device] = $entry
                 }
-                $entry.PrevBootTime = $entry.BootTime
+                if ($entry.BootTime -and $entry.BootTime -ne $beat.BootTime) {
+                    $entry.RebootedAt = $now
+                }
                 $entry.BootTime = $beat.BootTime
                 $entry.MachineId = $beat.MachineId
                 $entry.Phase = $beat.Phase
                 $entry.PdfVersion = $beat.PdfVersion
+                $entry.PublicationId = $beat.PublicationId
+                $entry.SyncStatus = $beat.SyncStatus
                 $entry.LockdownMode = $beat.LockdownMode
                 $entry.LastSeen = $now
                 $entry.ClockOffset = $now - $beat.SentAt
@@ -220,8 +312,72 @@ try {
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($reply)) `
                     -ContentType 'application/json; charset=utf-8'
             }
+            elseif ($method -eq 'POST' -and $path -eq '/publish') {
+                $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
+                $origin = $context.Request.Headers['Origin']
+                $expectedOrigin = $context.Request.Url.GetLeftPart([System.UriPartial]::Authority)
+                if (-not $context.Request.IsLocal -or -not $localHost -or
+                    $origin -cne $expectedOrigin -or $context.Request.Headers['X-Proctor-Session'] -cne $sessionKey) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                if (-not $SharePath -or $context.Request.ContentLength64 -lt 1 -or
+                    $context.Request.ContentLength64 -gt 30000000) {
+                    Send-ConsoleResponse -Context $context -StatusCode 400 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes('Set -SharePath and select a PDF under 20 MB.'))
+                    continue
+                }
+                $temporaryPdf = Join-Path ([IO.Path]::GetTempPath()) ("proctor-$([guid]::NewGuid().ToString('N')).pdf")
+                try {
+                    $reader = New-Object IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
+                    try { $publication = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+                    foreach ($folder in $publication.folders) {
+                        if ($folder -notmatch '^(Device|Dispositivo) ([0-9]{2})$' -or
+                            -not $deviceTokens.ContainsKey($Matches[2])) {
+                            throw "Device folder is not registered: $folder"
+                        }
+                    }
+                    [IO.File]::WriteAllBytes($temporaryPdf, [Convert]::FromBase64String($publication.pdf))
+                    $result = & (Join-Path $PSScriptRoot 'publish.ps1') -Pdf $temporaryPdf -SharePath $SharePath `
+                        -DeviceFolder $publication.folders -Title $publication.title `
+                        -OpensAt ([datetimeoffset]::Parse($publication.opensAt)) `
+                        -ClosesAt ([datetimeoffset]::Parse($publication.closesAt))
+                    $publicationId = ($result | Select-Object -First 1).Split(' ')[-1]
+                    foreach ($folder in $publication.folders) {
+                        $expectedVersions[([string]$folder).Substring(([string]$folder).Length - 2)] = $publicationId
+                    }
+                    Send-ConsoleResponse -Context $context -StatusCode 200 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes(($result -join "`n")))
+                }
+                catch {
+                    Send-ConsoleResponse -Context $context -StatusCode 400 `
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                }
+                finally { Remove-Item -LiteralPath $temporaryPdf -Force -ErrorAction SilentlyContinue }
+            }
             elseif ($method -eq 'GET' -and $path -eq '/devices') {
-                $rows = Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow)
+                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                $rows = @(Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow))
+                foreach ($device in $deviceTokens.Keys) {
+                    if (-not $devices.ContainsKey($device)) {
+                        $rows += [pscustomobject]@{ device = $device; lastSeen = $null; phase = $null
+                            pdfVersion = $null; publicationId = $null; lockdownMode = $null; machineId = $null; clockOffset = 0
+                            flags = @('offline') }
+                    }
+                }
+                foreach ($row in $rows) {
+                    $expected = $expectedVersions[$row.device]
+                    if ($expected) {
+                        $row.flags = @($row.flags | Where-Object { $_ -ne 'wrong-version' })
+                        if ($row.publicationId -ne $expected) {
+                            $row.flags = @($row.flags) + 'publication-pending'
+                        }
+                    }
+                    if ($row.phase -eq 'error') { $row.flags = @($row.flags) + 'schedule-error' }
+                }
                 $json = ConvertTo-Json -InputObject @($rows) -Compress
                 if (-not $json) { $json = '[]' }
                 Send-ConsoleResponse -Context $context -StatusCode 200 `
@@ -229,6 +385,10 @@ try {
                     -ContentType 'application/json; charset=utf-8'
             }
             elseif ($method -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
+                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
                 Send-ConsoleResponse -Context $context -StatusCode 200 `
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($page)) `
                     -ContentType 'text/html; charset=utf-8'
@@ -252,10 +412,10 @@ finally {
         $listener.Stop()
         $listener.Close()
     }
+    if ($createdTlsBinding) { & netsh.exe http delete sslcert "ipport=$tlsAddress" | Out-Null }
+    if ($createdTlsAcl) { & netsh.exe http delete urlacl "url=$tlsPrefix" | Out-Null }
+    if ($createdTlsRule) { Remove-NetFirewallRule -Name $createdTlsRule.Name }
     if ($createdAcl) {
         & netsh.exe http delete urlacl "url=$prefix" | Out-Null
-    }
-    if ($createdRule) {
-        Remove-NetFirewallRule -Name $createdRule.Name
     }
 }

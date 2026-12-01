@@ -108,7 +108,7 @@ elseif ($proctor.ShareUser) {
 
 if ($proctor.ConsoleUrl) {
     Write-Information 'Storing console settings...'
-    @{ device = $proctor.DeviceNumber; url = $proctor.ConsoleUrl } | ConvertTo-Json |
+    @{ device = $proctor.DeviceNumber; url = $proctor.ConsoleUrl; syncTask = $proctor.TaskName } | ConvertTo-Json |
         Set-Content -Path (Join-Path $proctor.DataDir 'console.json') -Encoding UTF8
     Install-ConsoleToken -Token $proctor.ConsoleToken -DataDir $proctor.DataDir
 }

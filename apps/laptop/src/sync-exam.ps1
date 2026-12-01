@@ -44,6 +44,7 @@ function Get-NetworkPdf {
 }
 
 $drive = $null
+$publicationId = $null
 try {
     $credential = Get-ShareCredential
     if ($credential) {
@@ -67,6 +68,20 @@ try {
         $networkPdf = $null
         $networkExamJson = $null
     } else {
+        $publication = Join-Path $examPath 'publication.txt'
+        if (Test-Path -LiteralPath $publication -ErrorAction Stop) {
+            $version = (Get-Content -LiteralPath $publication -Raw -ErrorAction Stop).Trim()
+            $publicationId = $version
+            if ($version -notmatch '^[0-9a-f]{32}$') { throw 'Invalid publication pointer' }
+            $examPath = Join-Path (Join-Path $examPath 'publications') $version
+            if (-not (Test-Path -LiteralPath $examPath -PathType Container -ErrorAction Stop)) {
+                throw "Publication is missing: $version"
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $examPath 'Exam.pdf') -PathType Leaf -ErrorAction Stop) -or
+                -not (Test-Path -LiteralPath (Join-Path $examPath 'exam.json') -PathType Leaf -ErrorAction Stop)) {
+                throw "Publication is incomplete: $version"
+            }
+        }
         $networkPdf = Get-NetworkPdf -path $examPath
         # Null means "confirmed absent": the folder is reachable and
         # Test-Path reports the file is gone with no error. Any access or
@@ -83,11 +98,18 @@ try {
     # current.txt is swapped, so a request always sees a consistent
     # exam.json/Exam.pdf pair. A failure before the swap changes nothing.
     $currentDir = Resolve-ExamVersion -DataDir $dataPath
-    if (Test-ExamVersionChanged -CurrentDir $currentDir -NetworkPdf $networkPdf -NetworkExamJson $networkExamJson) {
+    $currentPublication = if ($currentDir -and (Test-Path (Join-Path $currentDir 'publication.txt'))) {
+        (Get-Content (Join-Path $currentDir 'publication.txt') -Raw).Trim()
+    } else { $null }
+    if ($publicationId -cne $currentPublication -or
+        (Test-ExamVersionChanged -CurrentDir $currentDir -NetworkPdf $networkPdf -NetworkExamJson $networkExamJson)) {
         $versionName = Get-Date -Format 'yyyyMMddHHmmssfff'
         $newDir = Join-Path $examRoot $versionName
         try {
             New-Item -Path $newDir -ItemType Directory -Force | Out-Null
+            if ($publicationId) {
+                Set-Content -LiteralPath (Join-Path $newDir 'publication.txt') -Value $publicationId -NoNewline -Encoding ASCII
+            }
             if ($networkPdf) {
                 Copy-Item -Path $networkPdf.FullName -Destination (Join-Path $newDir 'Exam.pdf') -Force
                 Write-SyncLog "INFO" "Exam.pdf synced: $($networkPdf.Name)"

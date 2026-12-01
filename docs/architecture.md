@@ -22,6 +22,15 @@ that touches the system.
 - `C:\ProgramData\proctor\exam\current.txt` — points to the current
   version folder; swapped atomically after a version is complete.
 
+## Share publication
+
+The console writes the PDF and schedule into a new immutable folder under
+`publications/<id>` for each device. It then atomically replaces that device's
+`publication.txt` pointer. The sync reads the pointer once and copies both
+files from that folder. An invalid pointer or incomplete folder fails the sync
+and leaves the laptop's current version intact. Publication across devices is
+sequential; a failure can leave earlier devices on the new version.
+
 ## The sync
 
 The sync task runs [src/sync-exam.ps1](../apps/laptop/src/sync-exam.ps1) as SYSTEM
@@ -48,11 +57,10 @@ reports `console`, `local` until the first reply lands).
 
 ## The console
 
-[console.ps1](../apps/room/console.ps1) runs on the proctor's machine, not a laptop.
-It reserves `http://+:<port>/` and opens the port on Private networks for
-the session only, accepts token-signed heartbeats at `POST /heartbeat`,
-and serves a page that polls `/devices` — one row per device with its
-phase, PDF version and flags. The table lives in memory only.
+[console.ps1](../apps/room/console.ps1) runs on the proctor's machine. It
+serves the room page locally and accepts authenticated remote heartbeats over
+TLS. The page polls `/devices` for each registered device's state and flags.
+The table and expected publication IDs live in memory.
 
 ## The page
 

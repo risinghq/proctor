@@ -99,6 +99,10 @@ function Resolve-ProctorConfig {
         if ($consoleUrl -notmatch '^https?://[^\s/]+(:\d+)?/?$') {
             throw "ConsoleUrl must be an http(s) URL such as 'http://192.168.5.30:8480', got '$consoleUrl'"
         }
+        $uri = [uri]$consoleUrl
+        if ($uri.Scheme -ne 'https' -and -not $uri.IsLoopback) {
+            throw 'ConsoleUrl must use HTTPS for a remote console'
+        }
         $consoleUrl = $consoleUrl.TrimEnd('/')
         if ([string]::IsNullOrWhiteSpace($consoleToken)) {
             throw 'ConsoleToken is required when ConsoleUrl is set'
@@ -390,6 +394,8 @@ function Read-ConsoleHeartbeat {
         BootTime     = ConvertFrom-Iso8601 -Value $spec.bootTime -Name 'bootTime'
         Phase        = [string]$spec.phase
         PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
+        PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
+        SyncStatus = if ($spec.syncStatus -in @('ok', 'running', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
@@ -429,7 +435,7 @@ function Get-ConsoleFlag {
     if (($Now - $Entry.LastSeen).TotalSeconds -ge 15) {
         $flags += 'offline'
     }
-    if ($Entry.PrevBootTime -and $Entry.PrevBootTime -ne $Entry.BootTime) {
+    if ($Entry.RebootedAt -and ($Now - $Entry.RebootedAt).TotalSeconds -lt 300) {
         $flags += 'rebooted'
     }
     $recentIds = @($Entry.RecentMachineIds.Keys | Where-Object {
@@ -438,6 +444,9 @@ function Get-ConsoleFlag {
     if ($recentIds.Count -gt 1) {
         $flags += 'duplicate'
     }
+    if ($Entry.SyncStatus -eq 'error') { $flags += 'sync-error' }
+    if ($Entry.SyncStatus -eq 'unknown') { $flags += 'sync-unknown' }
+    if ([math]::Abs($Entry.ClockOffset.TotalSeconds) -ge 30) { $flags += 'clock-offset' }
     if ($MajorityVersion -and $Entry.PdfVersion -and $Entry.PdfVersion -ne $MajorityVersion) {
         $flags += 'wrong-version'
     }
@@ -477,6 +486,8 @@ function Get-ConsoleDeviceRow {
             lastSeen     = $entry.LastSeen.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
             phase        = $entry.Phase
             pdfVersion   = $entry.PdfVersion
+            publicationId = $entry.PublicationId
+            syncStatus   = $entry.SyncStatus
             lockdownMode = $entry.LockdownMode
             machineId    = $entry.MachineId
             clockOffset  = [math]::Round($entry.ClockOffset.TotalSeconds, 1)
