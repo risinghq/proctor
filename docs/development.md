@@ -11,7 +11,7 @@ missing modules for the current user.
 ## Unit tests
 
 [tests/Proctor.Tests.ps1](../tests/Proctor.Tests.ps1) is a Pester suite
-against the pure logic in [proctor.psm1](../proctor.psm1): config parsing,
+against the pure logic in [proctor.psm1](../packages/core/proctor.psm1): config parsing,
 the exam-state machine, the version-folder helpers and the URL ACL
 decisions.
 

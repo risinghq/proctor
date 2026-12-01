@@ -1,11 +1,11 @@
 # Install
 
 ```powershell
-.\install.ps1 -Config .\config.json
+.\apps\it\install.ps1 -Config .\config.json
 ```
 
 Run as administrator on each laptop. Running it twice produces the same
-result. `install.ps1` is in the repository root.
+result. The command runs from the repository root.
 
 ## Requirements
 

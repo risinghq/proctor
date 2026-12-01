@@ -1,5 +1,5 @@
 BeforeAll {
-    Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '..\proctor.psm1') -Force
+    Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '..\packages\core\proctor.psm1') -Force
 }
 
 Describe 'Resolve-ProctorConfig' {
@@ -631,7 +631,7 @@ Describe 'kiosk file templates' {
     }
 
     It 'fills index.html with no token left over' {
-        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\src\index.html') -Raw -Encoding UTF8
+        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\apps\laptop\src\index.html') -Raw -Encoding UTF8
         $filled = Expand-ProctorTemplate -Text $raw -Values (Get-TemplateValue)
 
         $filled | Should -BeLike '*Examen de prueba*'
@@ -640,7 +640,7 @@ Describe 'kiosk file templates' {
     }
 
     It 'fills sync-exam.ps1 with the device share path' {
-        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\src\sync-exam.ps1') -Raw -Encoding UTF8
+        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\apps\laptop\src\sync-exam.ps1') -Raw -Encoding UTF8
         $filled = Expand-ProctorTemplate -Text $raw -Values (Get-TemplateValue)
 
         $filled | Should -BeLike "*'\\files\Examenes\Dispositivo 01'*"
@@ -687,7 +687,7 @@ Describe 'kiosk file templates' {
     }
 
     It 'keeps page strings for both languages' {
-        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\src\index.html') -Raw -Encoding UTF8
+        $raw = Get-Content -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\apps\laptop\src\index.html') -Raw -Encoding UTF8
 
         $raw | Should -BeLike '*es:*'
         $raw | Should -BeLike '*en:*'

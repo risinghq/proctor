@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $InformationPreference = 'Continue'
 
-Import-Module (Join-Path $PSScriptRoot 'proctor.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
 
 $fileValues = @{}
 if ($Config) {
@@ -98,7 +98,7 @@ Invoke-Step 'Removed firewall rules' {
 
 Invoke-Step 'Cleared Assigned Access' {
     Clear-AssignedAccessKiosk -DataDir 'C:\ProgramData\proctor' `
-        -HelperPath (Join-Path $PSScriptRoot 'src\assigned-access.ps1')
+        -HelperPath (Join-Path $PSScriptRoot '..\laptop\src\assigned-access.ps1')
 }
 
 if ($sid) {

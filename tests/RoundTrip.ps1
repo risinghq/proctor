@@ -77,7 +77,7 @@ function Write-ExamJson {
     } | ConvertTo-Json | Set-Content -Path (Join-Path $deviceDir 'exam.json') -Encoding UTF8
 }
 
-Import-Module (Join-Path -Path $root -ChildPath 'proctor.psm1') -Force
+Import-Module (Join-Path -Path $root -ChildPath 'packages\core\proctor.psm1') -Force
 
 Write-Information 'Setting up the exam share...'
 New-Item -Path $deviceDir -ItemType Directory -Force | Out-Null
@@ -106,7 +106,7 @@ New-NetFirewallRule -DisplayName $busyRuleName -Description $busyRuleDescription
     -Direction Inbound -Action Allow -Protocol TCP -LocalPort $busyPort -Profile Private | Out-Null
 $squatter = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Any), $busyPort
 $squatter.Start()
-$consoleScript = Join-Path -Path $root -ChildPath 'console.ps1'
+$consoleScript = Join-Path -Path $root -ChildPath 'apps\room\console.ps1'
 $busyStdout = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.out"
 $busyStderr = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.err"
 $busyProcess = Start-Process -FilePath 'powershell.exe' -Wait -PassThru -NoNewWindow `
@@ -136,7 +136,7 @@ $consoleProbe.Stop()
 # A test-only skew of ten minutes proves the laptops follow the console
 # clock: a window that opens in five local minutes reads as open to them.
 $consoleProcess = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600"
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600"
 $consoleBase = "http://127.0.0.1:$consolePort"
 
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
@@ -162,7 +162,7 @@ Install-ShareCredential -Credential $shareCredential -DataDir 'C:\ProgramData\pr
 
 Write-Information ''
 Write-Information 'Running install.ps1...'
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'install.ps1') `
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\install.ps1') `
     -Config $configPath
 Assert-True ($LASTEXITCODE -eq 0) 'install.ps1 exits 0'
 
@@ -298,7 +298,7 @@ Write-Information ''
 Write-Information 'Checking install refuses a different port...'
 $installJsonBefore = Get-Content -Path 'C:\ProgramData\proctor\install.json' -Raw
 $serverTaskBefore = (Get-ScheduledTask -TaskName "ExamServer-$userName").Actions[0].Arguments
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'install.ps1') `
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\install.ps1') `
     -Config $configPath -Port 8473
 Assert-True ($LASTEXITCODE -ne 0) 'install refuses a port change while installed'
 Assert-True (Test-Path 'C:\ProgramData\proctor\install.json') 'install metadata records the port'
@@ -310,7 +310,7 @@ Write-Information 'Checking install refuses a foreign URL reservation...'
 $proctorSddl = Get-ProctorUrlAclSddl
 & netsh.exe http delete urlacl "url=$kioskBase/" | Out-Null
 & netsh.exe http add urlacl "url=$kioskBase/" "sddl=D:(A;;GX;;;SY)(A;;GX;;;BA)" | Out-Null
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'install.ps1') `
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\install.ps1') `
     -Config $configPath
 Assert-True ($LASTEXITCODE -ne 0) 'install fails on a foreign URL reservation'
 Assert-True ($null -ne (Get-UrlAclReservation -Prefix "$kioskBase/")) 'foreign reservation untouched by install'
@@ -571,7 +571,7 @@ Write-Information 'Reinstalling without console settings...'
 Get-Content -Path $configPath -Raw | ConvertFrom-Json |
     Select-Object -Property * -ExcludeProperty consoleUrl, consoleToken |
     ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'install.ps1') `
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\install.ps1') `
     -Config $configPath
 Assert-True ($LASTEXITCODE -eq 0) 'reinstall without console settings exits 0'
 Assert-True (-not (Test-Path 'C:\ProgramData\proctor\console.json')) 'reinstall drops console.json'
@@ -625,7 +625,7 @@ Install-ShareCredential -Credential $shareCredential -DataDir 'C:\ProgramData\pr
 Write-Information ''
 Write-Information 'Checking uninstall refuses a corrupt install record...'
 '{ bad json' | Set-Content -Path 'C:\ProgramData\proctor\install.json' -Encoding UTF8
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'uninstall.ps1') -Force -UserName $userName
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName
 Assert-True ($LASTEXITCODE -ne 0) 'uninstall fails on corrupt install metadata'
 Assert-True ($null -ne (Get-UrlAclReservation -Prefix "$kioskBase/")) 'URL ACL survives the failed uninstall'
 
@@ -640,7 +640,7 @@ Write-Information "  registry reservation: $($registryReservation.Sddl)"
 [gc]::Collect()
 [gc]::WaitForPendingFinalizers()
 Write-Information 'Running uninstall.ps1...'
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'uninstall.ps1') -Force -UserName $userName
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName
 Assert-True ($LASTEXITCODE -eq 0) 'uninstall.ps1 exits 0'
 
 Write-Information 'Checking the laptop is back to a clean state...'
@@ -663,7 +663,7 @@ New-Item -Path 'C:\ProgramData\proctor' -ItemType Directory -Force | Out-Null
 '{ "port": ' + $kioskPort + ', "urlAclCreated": true, "urlAclSddl": "' + $sddl + '" }' |
     Set-Content -Path 'C:\ProgramData\proctor\install.json' -Encoding UTF8
 & netsh.exe http add urlacl "url=$kioskBase/" "sddl=D:(A;;GX;;;SY)(A;;GX;;;BA)" | Out-Null
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'uninstall.ps1') -Force -UserName $userName
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName
 Assert-True ($LASTEXITCODE -eq 0) 'uninstall exits 0 on a changed reservation ACL'
 Assert-True ($null -ne (Get-UrlAclReservation -Prefix "$kioskBase/")) 'reservation with a different ACL survives uninstall'
 & netsh.exe http delete urlacl "url=$kioskBase/" | Out-Null

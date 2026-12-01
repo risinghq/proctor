@@ -19,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
-Import-Module (Join-Path $PSScriptRoot 'proctor.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
 
 $fileValues = @{}
 if ($Config) {
@@ -142,14 +142,14 @@ finally {
 
 if ($lockdownMode -eq 'AssignedAccess') {
     Write-Information 'Configuring Assigned Access kiosk...'
-    Set-AssignedAccessKiosk -Config $proctor -HelperPath (Join-Path $PSScriptRoot 'src\assigned-access.ps1')
+    Set-AssignedAccessKiosk -Config $proctor -HelperPath (Join-Path $PSScriptRoot '..\laptop\src\assigned-access.ps1')
 }
 
 Write-Information 'Setting firewall rules...'
 Set-FirewallLockdown -Sid $sid -BlockRuleName $proctor.BlockRuleName
 
 Write-Information 'Writing kiosk files...'
-Install-KioskFile -Config $proctor -SourceRoot $PSScriptRoot
+Install-KioskFile -Config $proctor -SourceRoot (Join-Path $PSScriptRoot '..\..')
 
 Write-Information 'Reserving the kiosk URL...'
 $urlAclCreated = Add-KioskUrlAcl -Prefix $proctor.KioskUrl -Plan $urlAclPlan
