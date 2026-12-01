@@ -57,11 +57,10 @@ reports `console`, `local` until the first reply lands).
 
 ## The console
 
-[console.ps1](../apps/room/console.ps1) runs on the proctor's machine, not a laptop.
-It reserves `http://+:<port>/` and opens the port on Private networks for
-the session only, accepts token-signed heartbeats at `POST /heartbeat`,
-and serves a page that polls `/devices` — one row per device with its
-phase, PDF version and flags. The table lives in memory only.
+[console.ps1](../apps/room/console.ps1) runs on the proctor's machine. It
+serves the room page locally and accepts authenticated remote heartbeats over
+TLS. The page polls `/devices` for each registered device's state and flags.
+The table and expected publication IDs live in memory.
 
 ## The page
 

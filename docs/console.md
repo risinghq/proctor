@@ -5,9 +5,9 @@
     -CertificateThumbprint <thumbprint> -TlsPort 8481
 ```
 
-Run as administrator on one Windows PC in the room. Open the page on the console PC at
-`http://localhost:<port>/`. The page shows every laptop that checks in. Each laptop's
-exam window follows this machine's clock, not its own.
+Run as administrator on one Windows PC in the room. Open the page on the
+console PC at `http://localhost:<port>/`. Each laptop's exam window follows
+this machine's clock.
 
 ## Requirements
 
@@ -26,8 +26,8 @@ exam window follows this machine's clock, not its own.
 
 Choose a PDF, title, opening and closing time, and the device folders in the
 room page. Use the folder names on the share, separated by commas. Select
-Publish. The page reports success or the device where publication stopped. If it stops,
-fix the error and publish again. Laptops sync once a minute. To start or end
+Publish. The page reports success or the device where publication stopped.
+If it stops, fix the error and publish again. Laptops sync once a minute. To start or end
 the exam early, keep the PDF and device folders selected and choose Start now
 or Close now.
 
@@ -37,16 +37,16 @@ The room page and publication endpoint accept requests from the console PC only.
 
 On start the console reserves the room page URL for the current user. With a
 certificate it also binds the TLS port and allows it on Private networks. It
-removes the reservations, binding and firewall rules when it stops normally. While it runs it accepts `POST /heartbeat` from the
-laptops and serves the page, which polls `/devices` every two seconds.
+removes the reservations, binding and firewall rules when it stops normally.
+While it runs it accepts `POST /heartbeat` from the laptops and serves the page, which polls `/devices` every two seconds.
 
-One row per registered device number: last seen, phase, PDF version, lockdown mode,
-clock offset, and flags. The offset is the console's clock minus the
-laptop's estimate; near zero is healthy.
+Each registered device has a row with its last heartbeat, phase, PDF version,
+lockdown mode, clock offset and flags. The offset is the console's clock minus
+the laptop's clock.
 
 ## Flags
 
-- `offline`: no heartbeat for 15 s.
+- `offline`: no heartbeat has arrived, or the last one was at least 15 s ago.
 - `rebooted`: the device reported a new boot time in the last five minutes.
 - `duplicate`: two machine ids for one device number in the last 60 s.
 - `wrong-version`: the PDF version differs from the majority.
