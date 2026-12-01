@@ -1,7 +1,7 @@
 # Console
 
 ```powershell
-.\console.ps1 -Port 8480 -Token <secret>
+.\apps\room\console.ps1 -Port 8480 -Token <secret>
 ```
 
 Run as administrator on one Windows PC in the room. The page at

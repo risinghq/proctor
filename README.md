@@ -6,7 +6,7 @@ window and nothing else. Students answer on paper. Uninstalling restores
 the laptop.
 
 ```powershell
-.\install.ps1 -Config .\config.json
+.\apps\it\install.ps1 -Config .\config.json
 ```
 
 Minimal `config.json` (see [docs/install.md](docs/install.md) for every

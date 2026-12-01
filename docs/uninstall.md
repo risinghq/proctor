@@ -1,7 +1,7 @@
 # Uninstall
 
 ```powershell
-.\uninstall.ps1 -UserName Alumno-01 -Force
+.\apps\it\uninstall.ps1 -UserName Alumno-01 -Force
 ```
 
 or with the install parameters (`-Config`, `-UserPrefix`, `-DeviceNumber`).

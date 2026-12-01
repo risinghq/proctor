@@ -2,9 +2,9 @@
 
 Follow one exam from the share to the screen.
 
-[install.ps1](../install.ps1) resolves the config, applies the edition's
+[install.ps1](../apps/it/install.ps1) resolves the config, applies the edition's
 lockdown, registers two scheduled tasks and writes the install record —
-all through [proctor.psm1](../proctor.psm1), which holds every function
+all through [proctor.psm1](../packages/core/proctor.psm1), which holds every function
 that touches the system.
 
 ## Core data
@@ -24,7 +24,7 @@ that touches the system.
 
 ## The sync
 
-The sync task runs [src/sync-exam.ps1](../src/sync-exam.ps1) as SYSTEM
+The sync task runs [src/sync-exam.ps1](../apps/laptop/src/sync-exam.ps1) as SYSTEM
 every minute. It mounts the share root with `share.cred`, copies the
 newest PDF and `exam.json` from the device folder into a fresh version
 folder, then repoints `current.txt`. A failure before the swap changes
@@ -32,7 +32,7 @@ nothing; it prunes all but the current version and the one before it.
 
 ## The server
 
-The server task runs [src/server.ps1](../src/server.ps1) as SYSTEM,
+The server task runs [src/server.ps1](../apps/laptop/src/server.ps1) as SYSTEM,
 started at boot and restarted on failure. It binds a `HttpListener` to
 `http://127.0.0.1:<port>/`. Each request resolves `current.txt` once and
 reads `exam.json` and `Exam.pdf` from that one version folder, so the
@@ -48,7 +48,7 @@ reports `console`, `local` until the first reply lands).
 
 ## The console
 
-[console.ps1](../console.ps1) runs on the proctor's machine, not a laptop.
+[console.ps1](../apps/room/console.ps1) runs on the proctor's machine, not a laptop.
 It reserves `http://+:<port>/` and opens the port on Private networks for
 the session only, accepts token-signed heartbeats at `POST /heartbeat`,
 and serves a page that polls `/devices` — one row per device with its
@@ -56,9 +56,9 @@ phase, PDF version and flags. The table lives in memory only.
 
 ## The page
 
-[C:\Kiosk\index.html](../src/index.html) polls `/state` every three
+[C:\Kiosk\index.html](../apps/laptop/src/index.html) polls `/state` every three
 seconds and renders the phase — waiting countdown, the PDF with time
 left, or the closed screen. Edge opens it full screen from the kiosk
-configuration [src/assigned-access.ps1](../src/assigned-access.ps1)
+configuration [src/assigned-access.ps1](../apps/laptop/src/assigned-access.ps1)
 produces on Pro, Education and Enterprise, or as a kiosk-mode shortcut on
 Home and Server.

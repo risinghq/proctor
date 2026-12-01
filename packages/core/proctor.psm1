@@ -1222,7 +1222,7 @@ function Install-KioskFile {
     }
 
     foreach ($name in 'index.html', 'sync-exam.ps1') {
-        $source = Join-Path $SourceRoot "src\$name"
+        $source = Join-Path $SourceRoot "apps\laptop\src\$name"
         $content = Get-Content -Path $source -Raw -Encoding UTF8
         # Escaping is per file type: HTML values must not become markup;
         # ps1 templates place tokens inside single-quoted strings, so the
@@ -1243,7 +1243,7 @@ function Install-KioskFile {
     }
 
     # The server and its module carry no template tokens and are copied as-is.
-    foreach ($source in 'src\server.ps1', 'proctor.psm1') {
+    foreach ($source in 'apps\laptop\src\server.ps1', 'packages\core\proctor.psm1') {
         $name = Split-Path $source -Leaf
         $destination = Join-Path $Config.KioskDir $name
         if ($PSCmdlet.ShouldProcess($destination, 'write file')) {

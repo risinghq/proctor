@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
-Import-Module (Join-Path $PSScriptRoot 'proctor.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
 
 function Send-ConsoleResponse {
     param(
