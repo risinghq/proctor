@@ -3,6 +3,7 @@
 param(
     [int]$Port = 8480,
     [Parameter(Mandatory)]
+    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
     [string]$Token,
     [int]$ClockSkewSeconds = 0
 )

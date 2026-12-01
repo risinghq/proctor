@@ -402,11 +402,15 @@ function Test-ConsoleAuthorization {
         [AllowNull()]
         [string]$Header,
         [Parameter(Mandatory)]
+        [AllowEmptyString()]
         [string]$Token
     )
 
     # Case-sensitive: the token is the shared secret, and a near match is a
-    # wrong match.
+    # wrong match. A blank secret must never authorize a request.
+    if ([string]::IsNullOrWhiteSpace($Token)) {
+        return $false
+    }
     return $Header -ceq "Bearer $Token"
 }
 

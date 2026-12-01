@@ -936,6 +936,10 @@ Describe 'Test-ConsoleAuthorization' {
     It 'rejects a non-bearer scheme' {
         Test-ConsoleAuthorization -Header 'Basic room-secret' -Token 'room-secret' | Should -BeFalse
     }
+
+    It 'rejects an empty token' {
+        Test-ConsoleAuthorization -Header 'Bearer ' -Token '' | Should -BeFalse
+    }
 }
 
 Describe 'Get-ConsoleDeviceRow' {
