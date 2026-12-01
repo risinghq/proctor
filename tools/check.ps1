@@ -1,11 +1,12 @@
 param([Parameter(Mandatory)][ValidateSet('lint', 'test')][string]$Task)
 
-Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
-foreach ($m in 'PSScriptAnalyzer', 'Pester') {
-    if (-not (Get-Module -ListAvailable $m)) {
-        Set-PSRepository PSGallery -InstallationPolicy Trusted
-        Install-Module $m -Scope CurrentUser -Force
-    }
+$missing = @('PSScriptAnalyzer', 'Pester') | Where-Object {
+    -not (Get-Module -ListAvailable $_)
+}
+if ($missing) {
+    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
+    Set-PSRepository PSGallery -InstallationPolicy Trusted
+    Install-Module $missing -Scope CurrentUser -Force
 }
 
 if ($Task -eq 'lint') {
