@@ -13,6 +13,11 @@ $kioskBase = "http://127.0.0.1:$kioskPort"
 $shareUser = 'proctor-share'
 $sharePassword = 'CI-Share-Read-Only-7'
 $consoleToken = 'CI-Console-Token-7'
+$otherToken = 'CI-Console-Token-99'
+$tlsToken = 'CI-Console-Token-98'
+$tokensFile = Join-Path $env:TEMP 'proctor-device-tokens.json'
+@{ '01' = $consoleToken; '99' = $otherToken; '98' = $tlsToken } |
+    ConvertTo-Json | Set-Content -Path $tokensFile -Encoding UTF8
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -36,7 +41,7 @@ function Get-ConsoleStatusCode {
     param([string]$Body)
     try {
         Invoke-WebRequest -Uri "$consoleBase/heartbeat" -Method Post -Body $Body `
-            -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } `
+            -ContentType 'application/json' -Headers @{ Authorization = "Bearer $otherToken" } `
             -UseBasicParsing -TimeoutSec 10 | Out-Null
         return 200
     }
@@ -110,7 +115,7 @@ $consoleScript = Join-Path -Path $root -ChildPath 'apps\room\console.ps1'
 $busyStdout = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.out"
 $busyStderr = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.err"
 $busyProcess = Start-Process -FilePath 'powershell.exe' -Wait -PassThru -NoNewWindow `
-    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -Token $consoleToken" `
+    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -TokensFile `"$tokensFile`"" `
     -RedirectStandardOutput $busyStdout -RedirectStandardError $busyStderr
 $busyExit = $busyProcess.ExitCode
 Remove-Item -Path $busyStdout, $busyStderr -Force -ErrorAction SilentlyContinue
@@ -133,10 +138,18 @@ $consoleProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System
 $consoleProbe.Start()
 $consolePort = $consoleProbe.LocalEndpoint.Port
 $consoleProbe.Stop()
+$tlsProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+$tlsProbe.Start()
+$tlsPort = $tlsProbe.LocalEndpoint.Port
+$tlsProbe.Stop()
+$tlsCertificate = New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation 'Cert:\LocalMachine\My'
+$tlsCertFile = Join-Path $env:TEMP "proctor-$tlsPort.cer"
+Export-Certificate -Cert $tlsCertificate -FilePath $tlsCertFile | Out-Null
+Import-Certificate -FilePath $tlsCertFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
 # A test-only skew of ten minutes proves the laptops follow the console
 # clock: a window that opens in five local minutes reads as open to them.
 $consoleProcess = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -Token $consoleToken -ClockSkewSeconds 600 -SharePath `"$shareDir`""
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -TokensFile `"$tokensFile`" -ClockSkewSeconds 600 -SharePath `"$shareDir`" -TlsPort $tlsPort -CertificateThumbprint $($tlsCertificate.Thumbprint)"
 $consoleBase = "http://127.0.0.1:$consolePort"
 
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
@@ -149,7 +162,7 @@ $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
     language     = 'en'
     shareUser    = $shareUser
     port         = $kioskPort
-    consoleUrl   = $consoleBase
+    consoleUrl   = "https://localhost:$tlsPort"
     consoleToken = $consoleToken
 } | ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
 
@@ -474,6 +487,29 @@ do {
     }
 } while (-not $ready -and (Get-Date) -lt $deadline)
 Assert-True $ready '/devices lists device 01 with its phase within 20 s'
+$tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset]::UtcNow).ToString('o')
+    phase = 'waiting'; pdfVersion = $null; lockdownMode = 'test'; sentAt = ([datetimeoffset]::UtcNow).ToString('o')
+} | ConvertTo-Json -Compress
+$tlsReply = Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
+    -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10
+Assert-True ($null -ne $tlsReply.serverTime) 'authenticated heartbeat succeeds over trusted TLS'
+try {
+    Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
+        -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } -TimeoutSec 10 | Out-Null
+    throw 'a different device token was accepted'
+}
+catch { Assert-True ([int]$_.Exception.Response.StatusCode -eq 401) 'device tokens cannot impersonate another device' }
+$rebootedBeat = $tlsBeat | ConvertFrom-Json
+$rebootedBeat.bootTime = ([datetimeoffset]::UtcNow.AddMinutes(1)).ToString('o')
+$rebootedBeat = $rebootedBeat | ConvertTo-Json -Compress
+1..2 | ForEach-Object {
+    Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $rebootedBeat `
+        -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10 | Out-Null
+}
+$tlsRow = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '98' }
+Assert-True ($tlsRow.flags -contains 'rebooted') 'reboot alert survives a subsequent heartbeat'
+
+
 $state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
 Assert-True ($state.clockSource -eq 'console') '/state reports clockSource console'
 Assert-True (Test-Path 'C:\ProgramData\proctor\console.cred') 'console token stored encrypted'
@@ -566,13 +602,13 @@ $script:oldBeats = [hashtable]::Synchronized(@{
 $counterRunspace = [runspacefactory]::CreateRunspace()
 $counterRunspace.Open()
 $counterRunspace.SessionStateProxy.SetVariable('oldBeats', $script:oldBeats)
-$counterRunspace.SessionStateProxy.SetVariable('oldPort', $consolePort)
+$counterRunspace.SessionStateProxy.SetVariable('oldPort', $tlsPort)
 $counterPs = [powershell]::Create()
 $counterPs.Runspace = $counterRunspace
 [void]$counterPs.AddScript({
     try {
         $l = New-Object System.Net.HttpListener
-        $l.Prefixes.Add("http://+:$oldPort/")
+        $l.Prefixes.Add("https://+:$oldPort/")
         $l.Start()
         $oldBeats['listener'] = $l
         $oldBeats['Ready'] = $true
@@ -598,7 +634,7 @@ if ($script:oldBeats['Error']) {
     throw "counter ready failed: $($script:oldBeats['Error'])"
 }
 Assert-True ($script:oldBeats['Ready']) 'counter ready'
-Invoke-WebRequest -Uri "$consoleBase/heartbeat" -Method Post -Body '{}' `
+Invoke-WebRequest -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body '{}' `
     -UseBasicParsing -TimeoutSec 10 | Out-Null
 Assert-True ($script:oldBeats['Count'] -eq 1) 'probe POST reaches the old console'
 $script:oldBeats['Count'] = 0
@@ -634,6 +670,12 @@ $counterPs.Dispose()
 $counterRunspace.Close()
 $counterRunspace.Dispose()
 & netsh.exe http delete urlacl "url=http://+:$consolePort/" | Out-Null
+# The forced console stop leaves its TLS binding for the request counter.
+& netsh.exe http delete sslcert "ipport=0.0.0.0:$tlsPort" | Out-Null
+& netsh.exe http delete urlacl "url=https://+:$tlsPort/" | Out-Null
+Remove-Item "Cert:\LocalMachine\Root\$($tlsCertificate.Thumbprint)" -Force
+Remove-Item "Cert:\LocalMachine\My\$($tlsCertificate.Thumbprint)" -Force
+Remove-Item $tlsCertFile -Force
 Get-NetFirewallRule -DisplayName "ProctorConsole-$consolePort*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 Write-Information ''

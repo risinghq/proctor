@@ -63,6 +63,18 @@ if (Test-Path $consolePath) {
         $consoleSpec = $null
         Write-ServerLog 'WARN' "console.json is malformed; heartbeats are off: $($_.Exception.Message)"
     }
+    if ($consoleSpec.url) {
+        try {
+            $consoleUri = [uri]$consoleSpec.url
+            if ($consoleUri.Scheme -ne 'https' -and ($consoleUri.Scheme -ne 'http' -or -not $consoleUri.IsLoopback)) {
+                throw 'Remote console URLs must use HTTPS'
+            }
+        }
+        catch {
+            Write-ServerLog 'ERROR' "Console URL rejected: $($_.Exception.Message)"
+            $consoleSpec.url = $null
+        }
+    }
     $consoleToken = Read-ConsoleToken -DataDir $DataDir
     if ($consoleSpec.url -and $consoleToken) {
         Write-ServerLog 'INFO' "heartbeats to console $($consoleSpec.url) as device $($consoleSpec.device)"

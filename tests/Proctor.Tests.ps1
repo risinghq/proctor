@@ -703,11 +703,11 @@ Describe 'Resolve-ProctorConfig console keys' {
             Share        = 'exams'
             DeviceNumber = '01'
             ExamTitle    = 'Exam'
-            ConsoleUrl   = 'http://192.168.5.30:8480/'
+            ConsoleUrl   = 'https://192.168.5.30:8480/'
             ConsoleToken = 'room-secret'
         }
 
-        $config.ConsoleUrl | Should -Be 'http://192.168.5.30:8480'
+        $config.ConsoleUrl | Should -Be 'https://192.168.5.30:8480'
         $config.ConsoleToken | Should -Be 'room-secret'
     }
 
@@ -730,7 +730,7 @@ Describe 'Resolve-ProctorConfig console keys' {
                 Share        = 'exams'
                 DeviceNumber = '01'
                 ExamTitle    = 'Exam'
-                ConsoleUrl   = 'http://192.168.5.30:8480'
+                ConsoleUrl   = 'https://192.168.5.30:8480'
             }
         } | Should -Throw '*ConsoleToken is required*'
     }
@@ -745,6 +745,13 @@ Describe 'Resolve-ProctorConfig console keys' {
                 ConsoleToken = 'room-secret'
             }
         } | Should -Throw '*ConsoleUrl is required*'
+    }
+
+    It 'rejects unencrypted remote console connections' {
+        { Resolve-ProctorConfig -Parameters @{
+            Server = 'files'; Share = 'exams'; DeviceNumber = '01'; ExamTitle = 'Exam'
+            ConsoleUrl = 'http://192.168.5.30:8480'; ConsoleToken = 'secret'
+        } } | Should -Throw '*HTTPS*'
     }
 
     It 'rejects a consoleUrl that is not an http URL' {
@@ -948,14 +955,14 @@ Describe 'Get-ConsoleDeviceRow' {
             param(
                 [datetimeoffset]$LastSeen = ([datetimeoffset]::UtcNow),
                 [datetimeoffset]$BootTime = ([datetimeoffset]'2026-03-10T08:00:00+00:00'),
-                $PrevBootTime = $null,
+                $RebootedAt = $null,
                 [string]$PdfVersion = 'v1',
                 [hashtable]$RecentMachineIds = @{ 'mid-1' = [datetimeoffset]::UtcNow }
             )
             @{
                 LastSeen         = $LastSeen
                 BootTime         = $BootTime
-                PrevBootTime     = $PrevBootTime
+                RebootedAt       = $RebootedAt
                 MachineId        = 'mid-1'
                 Phase            = 'open'
                 PdfVersion       = $PdfVersion
@@ -993,16 +1000,16 @@ Describe 'Get-ConsoleDeviceRow' {
         @($rows)[0].flags | Should -Contain 'offline'
     }
 
-    It 'flags rebooted when the boot time changed between heartbeats' {
+    It 'keeps a recent reboot flagged' {
         $rows = Get-ConsoleDeviceRow -Devices @{
-            '01' = Get-ConsoleEntry -PrevBootTime ([datetimeoffset]'2026-03-09T07:00:00+00:00')
+            '01' = Get-ConsoleEntry -RebootedAt ([datetimeoffset]::UtcNow.AddSeconds(-10))
         } -Now ([datetimeoffset]::UtcNow)
         @($rows)[0].flags | Should -Contain 'rebooted'
     }
 
-    It 'does not flag rebooted when the boot time is unchanged' {
+    It 'clears an old reboot flag' {
         $rows = Get-ConsoleDeviceRow -Devices @{
-            '01' = Get-ConsoleEntry -PrevBootTime ([datetimeoffset]'2026-03-10T08:00:00+00:00')
+            '01' = Get-ConsoleEntry -RebootedAt ([datetimeoffset]::UtcNow.AddMinutes(-6))
         } -Now ([datetimeoffset]::UtcNow)
         @($rows)[0].flags | Should -Not -Contain 'rebooted'
     }

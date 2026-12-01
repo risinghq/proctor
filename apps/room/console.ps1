@@ -3,16 +3,27 @@
 param(
     [int]$Port = 8480,
     [Parameter(Mandatory)]
-    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
-    [string]$Token,
+    [string]$TokensFile,
     [int]$ClockSkewSeconds = 0,
-    [string]$SharePath
+    [string]$SharePath,
+    [int]$TlsPort = 8481,
+    [string]$CertificateThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
 Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
+
+$tokenData = Get-Content -LiteralPath $TokensFile -Raw -ErrorAction Stop | ConvertFrom-Json
+$deviceTokens = @{}
+foreach ($property in $tokenData.PSObject.Properties) {
+    if ($property.Name -notmatch '^[0-9]{2}$' -or $property.Value -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($property.Value)) { throw 'Invalid device token file.' }
+    if ($deviceTokens.Values -ccontains $property.Value) { throw 'Device tokens must be unique.' }
+    $deviceTokens[$property.Name] = $property.Value
+}
+if ($deviceTokens.Count -eq 0) { throw 'The device token file is empty.' }
 
 function Send-ConsoleResponse {
     param(
@@ -87,10 +98,12 @@ $page = @'
     <form id="publish">
         <label>PDF <input id="pdf" type="file" accept="application/pdf" required></label>
         <label>Title <input id="title" required></label>
-        <label>Opens <input id="opens" type="datetime-local" required></label>
-        <label>Closes <input id="closes" type="datetime-local" required></label>
+        <label>Opens <input id="opens" type="datetime-local" step="1" required></label>
+        <label>Closes <input id="closes" type="datetime-local" step="1" required></label>
         <label>Device folders (comma separated) <input id="folders" placeholder="Device 01, Device 02" required></label>
-        <button type="submit">Publish</button>
+        <button type="submit">Publish schedule</button>
+        <button type="button" id="start-now">Start now</button>
+        <button type="button" id="close-now">Close now</button>
         <p id="publish-result" role="status"></p>
     </form>
     <table>
@@ -108,6 +121,20 @@ $page = @'
         <tbody id="rows"></tbody>
     </table>
     <script>
+        function localTime(date) {
+            return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        }
+        document.getElementById('start-now').addEventListener('click', function() {
+            document.getElementById('opens').value = localTime(new Date());
+            document.getElementById('publish').requestSubmit();
+        });
+        document.getElementById('close-now').addEventListener('click', function() {
+            const now = new Date();
+            const opens = document.getElementById('opens');
+            if (!opens.value || new Date(opens.value) >= now) opens.value = localTime(new Date(now.getTime() - 60000));
+            document.getElementById('closes').value = localTime(now);
+            document.getElementById('publish').requestSubmit();
+        });
         document.getElementById('publish').addEventListener('submit', async function(event) {
             event.preventDefault();
             const result = document.getElementById('publish-result');
@@ -192,8 +219,28 @@ $expectedVersions = @{}
 $listener = $null
 $listenerStarted = $false
 $createdAcl = $false
-$createdRule = $null
+$createdTlsRule = $null
+$createdTlsAcl = $false
+$createdTlsBinding = $false
+$tlsPrefix = "https://+:$TlsPort/"
+$tlsAddress = "0.0.0.0:$TlsPort"
 try {
+    if ($CertificateThumbprint) {
+        if ($TlsPort -eq $Port) { throw 'The TLS port must differ from the room page port.' }
+        if ($CertificateThumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid certificate thumbprint.' }
+        $certificate = Get-Item "Cert:\LocalMachine\My\$CertificateThumbprint" -ErrorAction Stop
+        if (-not $certificate.HasPrivateKey) { throw 'The TLS certificate needs a private key.' }
+        if (Get-UrlAclReservation -Prefix $tlsPrefix) { throw "The TLS URL is already reserved: $tlsPrefix" }
+        $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+        & netsh.exe http add urlacl "url=$tlsPrefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not reserve $tlsPrefix" }
+        $createdTlsAcl = $true
+        & netsh.exe http add sslcert "ipport=$tlsAddress" "certhash=$CertificateThumbprint" 'appid={5f6d3d94-b7af-4499-b19d-b3c0959fc7ac}' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not bind the TLS certificate to $tlsAddress" }
+        $createdTlsBinding = $true
+        $createdTlsRule = New-NetFirewallRule -DisplayName "$sessionRuleName-TLS" -Direction Inbound -Action Allow `
+            -Protocol TCP -LocalPort $TlsPort -Profile Private
+    }
     if (-not (Get-UrlAclReservation -Prefix $prefix)) {
         $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
         & netsh.exe http add urlacl "url=$prefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
@@ -203,11 +250,9 @@ try {
         $createdAcl = $true
     }
 
-    $createdRule = New-NetFirewallRule -DisplayName $sessionRuleName -Direction Inbound -Action Allow `
-        -Protocol TCP -LocalPort $Port -Profile Private
-
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add($prefix)
+    if ($CertificateThumbprint) { $listener.Prefixes.Add($tlsPrefix) }
     $listener.Start()
     $listenerStarted = $true
     Write-Information "console listening on $prefix (devices page: http://localhost:$Port/)"
@@ -218,8 +263,12 @@ try {
             $method = $context.Request.HttpMethod
             $path = $context.Request.Url.AbsolutePath
             if ($method -eq 'POST' -and $path -eq '/heartbeat') {
-                if (-not (Test-ConsoleAuthorization -Header $context.Request.Headers['Authorization'] -Token $Token)) {
-                    Send-ConsoleResponse -Context $context -StatusCode 401
+                if (-not $context.Request.IsSecureConnection -and -not $context.Request.IsLocal) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                if ($context.Request.ContentLength64 -lt 1 -or $context.Request.ContentLength64 -gt 16384) {
+                    Send-ConsoleResponse -Context $context -StatusCode 400
                     continue
                 }
                 $reader = New-Object System.IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
@@ -233,13 +282,20 @@ try {
                         -Bytes ([System.Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
                     continue
                 }
+                $deviceToken = $deviceTokens[$beat.Device]
+                if (-not $deviceToken -or -not (Test-ConsoleAuthorization -Header $context.Request.Headers['Authorization'] -Token $deviceToken)) {
+                    Send-ConsoleResponse -Context $context -StatusCode 401
+                    continue
+                }
                 $now = [datetimeoffset]::UtcNow
                 $entry = $devices[$beat.Device]
                 if ($null -eq $entry) {
                     $entry = @{ RecentMachineIds = @{} }
                     $devices[$beat.Device] = $entry
                 }
-                $entry.PrevBootTime = $entry.BootTime
+                if ($entry.BootTime -and $entry.BootTime -ne $beat.BootTime) {
+                    $entry.RebootedAt = $now
+                }
                 $entry.BootTime = $beat.BootTime
                 $entry.MachineId = $beat.MachineId
                 $entry.Phase = $beat.Phase
@@ -274,6 +330,12 @@ try {
                 try {
                     $reader = New-Object IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
                     try { $publication = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+                    foreach ($folder in $publication.folders) {
+                        if ($folder -notmatch '^(Device|Dispositivo) ([0-9]{2})$' -or
+                            -not $deviceTokens.ContainsKey($Matches[2])) {
+                            throw "Device folder is not registered: $folder"
+                        }
+                    }
                     [IO.File]::WriteAllBytes($temporaryPdf, [Convert]::FromBase64String($publication.pdf))
                     $result = & (Join-Path $PSScriptRoot 'publish.ps1') -Pdf $temporaryPdf -SharePath $SharePath `
                         -DeviceFolder $publication.folders -Title $publication.title `
@@ -298,7 +360,7 @@ try {
                     continue
                 }
                 $rows = @(Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow))
-                foreach ($device in $expectedVersions.Keys) {
+                foreach ($device in $deviceTokens.Keys) {
                     if (-not $devices.ContainsKey($device)) {
                         $rows += [pscustomobject]@{ device = $device; lastSeen = $null; phase = $null
                             pdfVersion = $null; publicationId = $null; lockdownMode = $null; machineId = $null; clockOffset = 0
@@ -307,8 +369,11 @@ try {
                 }
                 foreach ($row in $rows) {
                     $expected = $expectedVersions[$row.device]
-                    if ($expected -and $row.publicationId -ne $expected) {
-                        $row.flags = @($row.flags) + 'publication-pending'
+                    if ($expected) {
+                        $row.flags = @($row.flags | Where-Object { $_ -ne 'wrong-version' })
+                        if ($row.publicationId -ne $expected) {
+                            $row.flags = @($row.flags) + 'publication-pending'
+                        }
                     }
                     if ($row.phase -eq 'error') { $row.flags = @($row.flags) + 'schedule-error' }
                 }
@@ -346,10 +411,10 @@ finally {
         $listener.Stop()
         $listener.Close()
     }
+    if ($createdTlsBinding) { & netsh.exe http delete sslcert "ipport=$tlsAddress" | Out-Null }
+    if ($createdTlsAcl) { & netsh.exe http delete urlacl "url=$tlsPrefix" | Out-Null }
+    if ($createdTlsRule) { Remove-NetFirewallRule -Name $createdTlsRule.Name }
     if ($createdAcl) {
         & netsh.exe http delete urlacl "url=$prefix" | Out-Null
-    }
-    if ($createdRule) {
-        Remove-NetFirewallRule -Name $createdRule.Name
     }
 }

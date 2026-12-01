@@ -99,6 +99,10 @@ function Resolve-ProctorConfig {
         if ($consoleUrl -notmatch '^https?://[^\s/]+(:\d+)?/?$') {
             throw "ConsoleUrl must be an http(s) URL such as 'http://192.168.5.30:8480', got '$consoleUrl'"
         }
+        $uri = [uri]$consoleUrl
+        if ($uri.Scheme -ne 'https' -and -not $uri.IsLoopback) {
+            throw 'ConsoleUrl must use HTTPS for a remote console'
+        }
         $consoleUrl = $consoleUrl.TrimEnd('/')
         if ([string]::IsNullOrWhiteSpace($consoleToken)) {
             throw 'ConsoleToken is required when ConsoleUrl is set'
@@ -430,7 +434,7 @@ function Get-ConsoleFlag {
     if (($Now - $Entry.LastSeen).TotalSeconds -ge 15) {
         $flags += 'offline'
     }
-    if ($Entry.PrevBootTime -and $Entry.PrevBootTime -ne $Entry.BootTime) {
+    if ($Entry.RebootedAt -and ($Now - $Entry.RebootedAt).TotalSeconds -lt 300) {
         $flags += 'rebooted'
     }
     $recentIds = @($Entry.RecentMachineIds.Keys | Where-Object {
