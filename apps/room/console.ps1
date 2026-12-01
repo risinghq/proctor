@@ -301,6 +301,7 @@ try {
                 $entry.Phase = $beat.Phase
                 $entry.PdfVersion = $beat.PdfVersion
                 $entry.PublicationId = $beat.PublicationId
+                $entry.SyncStatus = $beat.SyncStatus
                 $entry.LockdownMode = $beat.LockdownMode
                 $entry.LastSeen = $now
                 $entry.ClockOffset = $now - $beat.SentAt

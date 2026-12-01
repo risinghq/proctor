@@ -87,6 +87,7 @@ if (Test-Path $consolePath) {
             MachineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
             BootTime  = [datetimeoffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime
             Lockdown  = Get-LockdownMode -EditionId (Get-WindowsEditionId)
+            SyncTask  = [string]$consoleSpec.syncTask
             Shared    = $script:beat
             Module    = Join-Path $PSScriptRoot 'proctor.psm1'
             LogFile   = $logFile
@@ -96,6 +97,16 @@ if (Test-Path $consolePath) {
             while ($true) {
                 try {
                     $sentAt = [datetimeoffset]::Now
+                    $syncStatus = 'unknown'
+                    if ($beat.SyncTask) {
+                        try {
+                            $task = Get-ScheduledTask -TaskName $beat.SyncTask -ErrorAction Stop
+                            $info = Get-ScheduledTaskInfo -TaskName $beat.SyncTask -ErrorAction Stop
+                            $syncStatus = if ($task.State -eq 'Running' -or $info.LastTaskResult -eq 267009) { 'running' }
+                                elseif ($info.LastRunTime.Year -lt 2000) { 'unknown' }
+                                elseif ($info.LastTaskResult -eq 0) { 'ok' } else { 'error' }
+                        } catch { $syncStatus = 'unknown' }
+                    }
                     $body = @{
                         device       = $beat.Device
                         machineId    = $beat.MachineId
@@ -104,6 +115,7 @@ if (Test-Path $consolePath) {
                         pdfVersion   = $beat.Shared.PdfVersion
                         publicationId = $beat.Shared.PublicationId
                         lockdownMode = $beat.Lockdown
+                        syncStatus   = $syncStatus
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
                     $reply = Invoke-RestMethod -Method Post -Uri $beat.Url -Body $body `

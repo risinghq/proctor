@@ -488,7 +488,7 @@ do {
 } while (-not $ready -and (Get-Date) -lt $deadline)
 Assert-True $ready '/devices lists device 01 with its phase within 20 s'
 $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset]::UtcNow).ToString('o')
-    phase = 'waiting'; pdfVersion = $null; lockdownMode = 'test'; sentAt = ([datetimeoffset]::UtcNow).ToString('o')
+    phase = 'waiting'; pdfVersion = $null; lockdownMode = 'test'; syncStatus = 'error'; sentAt = ([datetimeoffset]::UtcNow).ToString('o')
 } | ConvertTo-Json -Compress
 $tlsReply = Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
     -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10
@@ -508,6 +508,7 @@ $rebootedBeat = $rebootedBeat | ConvertTo-Json -Compress
 }
 $tlsRow = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '98' }
 Assert-True ($tlsRow.flags -contains 'rebooted') 'reboot alert survives a subsequent heartbeat'
+Assert-True ($tlsRow.flags -contains 'sync-error') 'a reported sync failure is shown to the supervisor'
 
 
 $state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10

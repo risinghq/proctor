@@ -395,6 +395,7 @@ function Read-ConsoleHeartbeat {
         Phase        = [string]$spec.phase
         PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
         PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
+        SyncStatus = if ($spec.syncStatus -in @('ok', 'running', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
@@ -443,6 +444,9 @@ function Get-ConsoleFlag {
     if ($recentIds.Count -gt 1) {
         $flags += 'duplicate'
     }
+    if ($Entry.SyncStatus -eq 'error') { $flags += 'sync-error' }
+    if ($Entry.SyncStatus -eq 'unknown') { $flags += 'sync-unknown' }
+    if ([math]::Abs($Entry.ClockOffset.TotalSeconds) -ge 30) { $flags += 'clock-offset' }
     if ($MajorityVersion -and $Entry.PdfVersion -and $Entry.PdfVersion -ne $MajorityVersion) {
         $flags += 'wrong-version'
     }
@@ -483,6 +487,7 @@ function Get-ConsoleDeviceRow {
             phase        = $entry.Phase
             pdfVersion   = $entry.PdfVersion
             publicationId = $entry.PublicationId
+            syncStatus   = $entry.SyncStatus
             lockdownMode = $entry.LockdownMode
             machineId    = $entry.MachineId
             clockOffset  = [math]::Round($entry.ClockOffset.TotalSeconds, 1)

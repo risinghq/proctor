@@ -52,6 +52,9 @@ laptop's estimate; near zero is healthy.
 - `wrong-version`: the PDF version differs from the majority.
 - `publication-pending`: the device has not reported the published PDF and schedule.
 - `schedule-error`: the laptop reports an invalid schedule.
+- `sync-error`: the last exam sync failed.
+- `sync-unknown`: the laptop cannot report a sync result.
+- `clock-offset`: the laptop clock differs by at least 30 seconds.
 
 ## Clock
 
