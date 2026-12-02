@@ -16,9 +16,12 @@ this machine's clock.
 - A server certificate in `LocalMachine\My` with a private key and a name
   matching the console URL. Each laptop must trust the issuing certificate
   authority. Without a certificate, only same-machine heartbeats are accepted.
-- A JSON file mapping each two-digit device number to a unique secret, such as
-  `{ "01": "<secret-01>", "02": "<secret-02>" }`. Generate a random secret
-  for each device and restrict access to this file to room administrators.
+- A JSON file mapping each two-digit device number to a unique secret. Create
+  a restricted file with:
+
+  ```powershell
+  .\apps\room\create-tokens.ps1 -OutputPath .\device-tokens.json -DeviceNumber '01','02'
+  ```
 - The laptops installed with `consoleUrl` and their own `consoleToken` from
   that file. See [Install](install.md).
 
@@ -51,6 +54,7 @@ the laptop's clock.
 - `duplicate`: two machine ids for one device number in the last 60 s.
 - `wrong-version`: the PDF version differs from the majority.
 - `publication-pending`: the device has not reported the published PDF and schedule.
+- `publication-unknown`: the console cannot read the expected publication from the share.
 - `schedule-error`: the laptop reports an invalid schedule.
 - `sync-error`: the last exam sync failed.
 - `sync-unknown`: the laptop cannot report a sync result.
@@ -64,6 +68,7 @@ has arrived yet. Stopping the console does not stop an exam in progress.
 
 ## State
 
-The device table and expected publication versions live in memory only.
-Restarting the console starts from empty; laptops reappear within seconds. `-ClockSkewSeconds` adds a fixed
+The device table lives in memory. On restart the console reads expected
+publication versions from the share, and laptops reappear within seconds.
+If the share was unavailable, select Recheck share when it is back. `-ClockSkewSeconds` adds a fixed
 skew to the reported time and exists for tests.

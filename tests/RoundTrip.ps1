@@ -84,6 +84,19 @@ function Write-ExamJson {
 
 Import-Module (Join-Path -Path $root -ChildPath 'packages\core\proctor.psm1') -Force
 
+Write-Information 'Checking device token provisioning...'
+$generatedTokensName = "proctor-generated-$([guid]::NewGuid().ToString('N')).json"
+$generatedTokensPath = Join-Path $env:TEMP $generatedTokensName
+Push-Location $env:TEMP
+try {
+    & (Join-Path $root 'apps\room\create-tokens.ps1') -OutputPath $generatedTokensName -DeviceNumber @('01', '02')
+}
+finally { Pop-Location }
+$generatedTokens = Get-Content $generatedTokensPath -Raw | ConvertFrom-Json
+Assert-True ($generatedTokens.'01' -and $generatedTokens.'02' -and $generatedTokens.'01' -cne $generatedTokens.'02') 'each device gets a distinct token'
+Assert-True ((Get-Acl $generatedTokensPath).AreAccessRulesProtected) 'token file does not inherit broad permissions'
+Remove-Item $generatedTokensPath -Force
+
 Write-Information 'Setting up the exam share...'
 New-Item -Path $deviceDir -ItemType Directory -Force | Out-Null
 Copy-Item -Path $fixture -Destination (Join-Path $deviceDir 'exam.pdf') -Force
@@ -493,6 +506,9 @@ $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset
 $tlsReply = Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
     -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10
 Assert-True ($null -ne $tlsReply.serverTime) 'authenticated heartbeat succeeds over trusted TLS'
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'apps\it\check.ps1') -Config $configPath
+Assert-True ($LASTEXITCODE -eq 0) 'IT check passes on the installed laptop with a trusted console'
+
 try {
     Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
         -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } -TimeoutSec 10 | Out-Null
@@ -573,6 +589,40 @@ do {
     if (-not $reported) { Start-Sleep -Seconds 1 }
 } while (-not $reported -and (Get-Date) -lt $deadline)
 Assert-True $reported 'console confirms the exact publication on the laptop'
+
+Write-Information 'Checking room recovery after a restart...'
+$recoveryProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+$recoveryProbe.Start()
+$recoveryPort = $recoveryProbe.LocalEndpoint.Port
+$recoveryProbe.Stop()
+$recoveryShare = Join-Path $env:TEMP "proctor-recovery-$recoveryPort"
+$recovery = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $recoveryPort -TokensFile `"$tokensFile`" -SharePath `"$recoveryShare`""
+try {
+    $recoveryBase = "http://127.0.0.1:$recoveryPort"
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        try { $recoveryRows = @(Invoke-RestMethod -Uri "$recoveryBase/devices" -TimeoutSec 2); break }
+        catch { Start-Sleep -Seconds 1 }
+    } while ((Get-Date) -lt $deadline)
+    $recoveryDevice = $recoveryRows | Where-Object { $_.device -eq '01' }
+    Assert-True ($recoveryDevice.flags -contains 'publication-unknown') 'unavailable share reports unknown publication'
+    New-Item -ItemType Directory -Path (Join-Path $recoveryShare 'Device 01') -Force | Out-Null
+    Copy-Item (Join-Path $deviceDir 'publication.txt') (Join-Path $recoveryShare 'Device 01')
+    $recoveryPage = (Invoke-WebRequest -Uri "$recoveryBase/" -UseBasicParsing).Content
+    $recoveryKey = [regex]::Match($recoveryPage, "'X-Proctor-Session': '([0-9a-f]+)'").Groups[1].Value
+    Invoke-WebRequest -Uri "$recoveryBase/recover" -Method Post -UseBasicParsing `
+        -Headers @{ Origin = $recoveryBase; 'X-Proctor-Session' = $recoveryKey } | Out-Null
+    $recoveryDevice = @(Invoke-RestMethod -Uri "$recoveryBase/devices") | Where-Object { $_.device -eq '01' }
+    Assert-True ($recoveryDevice.flags -contains 'publication-pending') 'rechecked share restores the expected publication'
+    Assert-True ($recoveryDevice.flags -notcontains 'publication-unknown') 'rechecked share clears the unknown flag'
+}
+finally {
+    Remove-Item $recoveryShare -Recurse -Force -ErrorAction SilentlyContinue
+    Stop-Process -Id $recovery.Id -Force -ErrorAction SilentlyContinue
+    & netsh.exe http delete urlacl "url=http://+:$recoveryPort/" | Out-Null
+}
+
 
 Write-Information 'Checking the console flags a silent laptop...'
 Stop-ScheduledTask -TaskName "ExamServer-$userName"
@@ -713,6 +763,23 @@ $published = Get-Content (Join-Path $examDir 'exam.json') -Raw | ConvertFrom-Jso
 Assert-True ($published.title -eq 'Published exam') 'published schedule reaches laptop with the PDF'
 
 Write-Information ''
+Write-Information 'Checking preflight rejects a bad share credential...'
+$preflightScript = Join-Path $root 'apps\it\preflight.ps1'
+$badCredential = New-Object System.Management.Automation.PSCredential -ArgumentList $shareUser, $badPassword
+$preflightOutput = @(& $preflightScript -Config $configPath -ShareCredential $badCredential)
+Assert-True ($LASTEXITCODE -ne 0) 'preflight fails for a bad share credential'
+Assert-True (@($preflightOutput | Where-Object { $_ -like 'FAIL exam share*' }).Count -eq 1) 'preflight identifies the share failure'
+
+Write-Information 'Checking IT diagnosis and repair...'
+$checkScript = Join-Path $root 'apps\it\check.ps1'
+$repairScript = Join-Path $root 'apps\it\repair.ps1'
+Disable-NetFirewallRule -DisplayName "BlockInternet-$userName"
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $checkScript -Config $configPath
+Assert-True ($LASTEXITCODE -ne 0) 'preflight fails for a disabled student firewall rule'
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $repairScript -Config $configPath
+Assert-True ($LASTEXITCODE -eq 0) 'repair restores the rule and passes preflight'
+Assert-True ((Get-NetFirewallRule -DisplayName "BlockInternet-$userName").Enabled -eq 'True') 'student firewall rule is enabled after repair'
+
 Write-Information 'Checking uninstall refuses a corrupt install record...'
 '{ bad json' | Set-Content -Path 'C:\ProgramData\proctor\install.json' -Encoding UTF8
 & powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName

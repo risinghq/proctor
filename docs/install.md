@@ -7,6 +7,16 @@
 Run as administrator on each laptop. Running it twice produces the same
 result. The command runs from the repository root.
 
+## Preflight
+
+```powershell
+.\apps\it\preflight.ps1 -Config .\config.json
+```
+
+The preflight checks Edge, the Windows edition, share access and the TLS
+connection to the configured console. It prompts for the share credential if
+the config names a share user. It exits nonzero when a check fails.
+
 ## Requirements
 
 - Windows 10 or 11, or Windows Server. PowerShell 5.1, included in Windows.
@@ -49,3 +59,18 @@ sync task and the kiosk server task, reserves the loopback URL, applies the
 lockdown for the edition found, and writes `install.json` for
 [uninstall](uninstall.md). Reinstalling on a different port is refused;
 uninstall first.
+
+## Check and repair
+
+```powershell
+.\apps\it\check.ps1 -Config .\config.json
+.\apps\it\repair.ps1 -Config .\config.json
+```
+
+The check reports the student account, tasks, firewall rule, kiosk files,
+server response, console credentials and console connection. It exits nonzero if a
+check fails. It checks the last sync result; it does not run a new sync or
+prove that a student cannot bypass the lockdown.
+
+Repair reapplies the installation, starts the sync and server tasks, then
+runs the check. It uses the stored share credential when one exists.

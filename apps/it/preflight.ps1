@@ -1,0 +1,56 @@
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Config,
+    [pscredential]$ShareCredential
+)
+
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
+$settings = Resolve-ProctorConfig -File (Read-ProctorConfigFile -Path $Config)
+$failed = 0
+$credential = $ShareCredential
+function Test-Requirement {
+    param([string]$Name, [scriptblock]$Check)
+    try { & $Check; Write-Output "PASS $Name" }
+    catch { $script:failed++; Write-Output "FAIL $Name - $($_.Exception.Message)" }
+}
+
+Test-Requirement 'Microsoft Edge' {
+    if (-not (Test-Path -LiteralPath (Get-EdgeInstallPath) -PathType Leaf)) { throw 'Edge is not installed.' }
+}
+Test-Requirement 'Windows edition' {
+    $edition = Get-WindowsEditionId
+    if (-not $edition) { throw 'Windows edition could not be determined.' }
+    Write-Output "  $edition : $(Get-LockdownMode -EditionId $edition)"
+}
+Test-Requirement 'exam share' {
+    if (-not $credential -and $settings.ShareUser) {
+        $credential = Get-Credential -UserName $settings.ShareUser -Message 'Exam share credential'
+        if (-not $credential) { throw 'No share credential was supplied.' }
+    }
+    $driveName = 'ProctorPreflight' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $drive = $null
+    try {
+        if ($credential) {
+            $drive = New-PSDrive -Name $driveName -PSProvider FileSystem `
+                -Root (Split-Path $settings.NetworkPath -Parent) -Credential $credential -ErrorAction Stop
+            $devicePath = "${driveName}:\$($settings.DeviceFolder)"
+        } else { $devicePath = $settings.NetworkPath }
+        if (-not (Test-Path -LiteralPath $devicePath -PathType Container -ErrorAction Stop)) {
+            throw "Device folder is not reachable: $devicePath"
+        }
+        Get-ChildItem -LiteralPath $devicePath -ErrorAction Stop | Out-Null
+    }
+    finally { if ($drive) { Remove-PSDrive -Name $driveName -Force } }
+}
+if ($settings.ConsoleUrl) {
+    Test-Requirement 'console TLS connection' {
+        try { Invoke-WebRequest -Uri ($settings.ConsoleUrl + '/') -UseBasicParsing -TimeoutSec 10 | Out-Null }
+        catch {
+            if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 403) { throw }
+        }
+    }
+}
+if ($failed -gt 0) { exit 1 }
+exit 0

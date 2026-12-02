@@ -1094,3 +1094,28 @@ Describe 'Room publication' {
         Test-Path (Join-Path $share 'Device 01/publication.txt') | Should -BeFalse
     }
 }
+
+Describe 'Room publication recovery' {
+    It 'reads each device publication from the share' {
+        . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')
+        $share = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $device = Join-Path $share 'Device 01'
+        New-Item -ItemType Directory -Path $device -Force | Out-Null
+        $id = [guid]::NewGuid().ToString('N')
+        Set-Content -LiteralPath (Join-Path $device 'publication.txt') -Value $id
+        $versions = Get-RoomPublication -SharePath $share -Devices @('01', '02')
+        $versions['01'] | Should -Be $id
+        $versions.ContainsKey('02') | Should -BeFalse
+    }
+
+    It 'rejects conflicting publication pointers for one device' {
+        . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')
+        $share = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        foreach ($name in 'Device 01', 'Dispositivo 01') {
+            $device = Join-Path $share $name
+            New-Item -ItemType Directory -Path $device -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $device 'publication.txt') -Value ([guid]::NewGuid().ToString('N'))
+        }
+        { Get-RoomPublication -SharePath $share -Devices @('01') } | Should -Throw '*Multiple*'
+    }
+}
