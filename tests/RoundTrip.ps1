@@ -85,8 +85,13 @@ function Write-ExamJson {
 Import-Module (Join-Path -Path $root -ChildPath 'packages\core\proctor.psm1') -Force
 
 Write-Information 'Checking device token provisioning...'
-$generatedTokensPath = Join-Path $env:TEMP ("proctor-generated-$([guid]::NewGuid().ToString('N')).json")
-& (Join-Path $root 'apps\room\create-tokens.ps1') -OutputPath $generatedTokensPath -DeviceNumber @('01', '02')
+$generatedTokensName = "proctor-generated-$([guid]::NewGuid().ToString('N')).json"
+$generatedTokensPath = Join-Path $env:TEMP $generatedTokensName
+Push-Location $env:TEMP
+try {
+    & (Join-Path $root 'apps\room\create-tokens.ps1') -OutputPath $generatedTokensName -DeviceNumber @('01', '02')
+}
+finally { Pop-Location }
 $generatedTokens = Get-Content $generatedTokensPath -Raw | ConvertFrom-Json
 Assert-True ($generatedTokens.'01' -and $generatedTokens.'02' -and $generatedTokens.'01' -cne $generatedTokens.'02') 'each device gets a distinct token'
 Assert-True ((Get-Acl $generatedTokensPath).AreAccessRulesProtected) 'token file does not inherit broad permissions'

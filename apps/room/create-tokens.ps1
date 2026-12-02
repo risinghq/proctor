@@ -10,7 +10,7 @@ if ($DeviceNumber.Count -eq 0 -or @($DeviceNumber | Where-Object { $_ -notmatch 
     throw 'Device numbers must each have two digits.'
 }
 if (@($DeviceNumber | Select-Object -Unique).Count -ne $DeviceNumber.Count) { throw 'Device numbers must be unique.' }
-$path = [IO.Path]::GetFullPath($OutputPath)
+$path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 $file = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
 $file.Close()
 try {
