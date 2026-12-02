@@ -218,12 +218,23 @@ Assert-True ($null -eq (Get-NetFirewallRule -DisplayName "AllowSMB-$userName" -E
 $hive = Mount-UserHive -Sid $sid
 try {
     Assert-True (Test-Path "$($hive.Root)\Software\Policies\Microsoft\Edge") 'Edge policies in the student hive'
-    Assert-True (Test-Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") 'Explorer restrictions in the student hive'
-    $runKey = Get-ItemProperty -Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Run"
-    Assert-True ($runKey.ProctorKiosk -like '*--kiosk*') 'kiosk autorun present'
+    if ((Get-LockdownMode -EditionId $editionId) -eq 'RegistryLockdown') {
+        Assert-True (Test-Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") 'Explorer restrictions in the student hive'
+        $runKey = Get-ItemProperty -Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Run"
+        Assert-True ($runKey.ProctorKiosk -like '*--kiosk*') 'kiosk autorun present'
+    }
 }
 finally {
     Dismount-UserHive -Hive $hive
+}
+
+if ((Get-LockdownMode -EditionId $editionId) -eq 'AssignedAccess') {
+    $probe = Join-Path $root 'tests\AssignedAccessProbe.ps1'
+    $resultPath = 'C:\ProgramData\proctor\assigned-access-probe.txt'
+    Invoke-SystemTask -TaskName 'ProctorAssignedAccessProbe' `
+        -Arguments "-File `"$probe`" -UserName `"$userName`" -KioskUrl `"$kioskBase/`" -Result `"$resultPath`"" `
+        -ResultPath $resultPath
+    Write-Information '  ok: Assigned Access names the student and kiosk URL'
 }
 
 $blockFilter = Get-NetFirewallRule -DisplayName "BlockInternet-$userName" | Get-NetFirewallSecurityFilter
