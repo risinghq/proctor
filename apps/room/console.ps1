@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
 Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
+. (Join-Path $PSScriptRoot 'publications.ps1')
 
 $tokenData = Get-Content -LiteralPath $TokensFile -Raw -ErrorAction Stop | ConvertFrom-Json
 $deviceTokens = @{}
@@ -106,6 +107,8 @@ $page = @'
         <button type="button" id="close-now">Close now</button>
         <p id="publish-result" role="status"></p>
     </form>
+    <button id="recover" type="button">Recheck share</button>
+    <p id="recovery-result" role="status"></p>
     <table>
         <thead>
             <tr>
@@ -134,6 +137,14 @@ $page = @'
             if (!opens.value || new Date(opens.value) >= now) opens.value = localTime(new Date(now.getTime() - 60000));
             document.getElementById('closes').value = localTime(now);
             document.getElementById('publish').requestSubmit();
+        });
+        document.getElementById('recover').addEventListener('click', async function() {
+            const result = document.getElementById('recovery-result');
+            try {
+                const response = await fetch('/recover', { method: 'POST', headers: { 'X-Proctor-Session': '__SESSION__' } });
+                result.textContent = await response.text();
+                poll();
+            } catch (error) { result.textContent = 'Share check failed: ' + error.message; }
         });
         document.getElementById('publish').addEventListener('submit', async function(event) {
             event.preventDefault();
@@ -216,6 +227,11 @@ $sessionRuleName = "$ruleName-$PID"
 # the rollback for whatever did get created.
 $devices = @{}
 $expectedVersions = @{}
+$publicationUnknown = $false
+if ($SharePath) {
+    try { $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys) }
+    catch { $publicationUnknown = $true; Write-Warning $_.Exception.Message }
+}
 $listener = $null
 $listenerStarted = $false
 $createdAcl = $false
@@ -312,6 +328,25 @@ try {
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($reply)) `
                     -ContentType 'application/json; charset=utf-8'
             }
+            elseif ($method -eq 'POST' -and $path -eq '/recover') {
+                $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
+                $origin = $context.Request.Headers['Origin']
+                $expectedOrigin = $context.Request.Url.GetLeftPart([System.UriPartial]::Authority)
+                if (-not $context.Request.IsLocal -or -not $localHost -or
+                    $origin -cne $expectedOrigin -or $context.Request.Headers['X-Proctor-Session'] -cne $sessionKey) {
+                    Send-ConsoleResponse -Context $context -StatusCode 403
+                    continue
+                }
+                try {
+                    $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
+                    $publicationUnknown = $false
+                    Send-ConsoleResponse -Context $context -StatusCode 200 -Bytes ([Text.Encoding]::UTF8.GetBytes('Share checked.'))
+                }
+                catch {
+                    $publicationUnknown = $true
+                    Send-ConsoleResponse -Context $context -StatusCode 400 -Bytes ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                }
+            }
             elseif ($method -eq 'POST' -and $path -eq '/publish') {
                 $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
                 $origin = $context.Request.Headers['Origin']
@@ -342,16 +377,19 @@ try {
                         -DeviceFolder $publication.folders -Title $publication.title `
                         -OpensAt ([datetimeoffset]::Parse($publication.opensAt)) `
                         -ClosesAt ([datetimeoffset]::Parse($publication.closesAt))
-                    $publicationId = ($result | Select-Object -First 1).Split(' ')[-1]
-                    foreach ($folder in $publication.folders) {
-                        $expectedVersions[([string]$folder).Substring(([string]$folder).Length - 2)] = $publicationId
-                    }
+                    $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
+                    $publicationUnknown = $false
                     Send-ConsoleResponse -Context $context -StatusCode 200 `
                         -Bytes ([Text.Encoding]::UTF8.GetBytes(($result -join "`n")))
                 }
                 catch {
+                    $failure = $_.Exception.Message
+                    try {
+                        $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
+                        $publicationUnknown = $false
+                    } catch { $publicationUnknown = $true }
                     Send-ConsoleResponse -Context $context -StatusCode 400 `
-                        -Bytes ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                        -Bytes ([Text.Encoding]::UTF8.GetBytes($failure))
                 }
                 finally { Remove-Item -LiteralPath $temporaryPdf -Force -ErrorAction SilentlyContinue }
             }
@@ -370,6 +408,7 @@ try {
                 }
                 foreach ($row in $rows) {
                     $expected = $expectedVersions[$row.device]
+                    if ($publicationUnknown) { $row.flags = @($row.flags) + 'publication-unknown' }
                     if ($expected) {
                         $row.flags = @($row.flags | Where-Object { $_ -ne 'wrong-version' })
                         if ($row.publicationId -ne $expected) {

@@ -60,7 +60,10 @@ reports `console`, `local` until the first reply lands).
 [console.ps1](../apps/room/console.ps1) runs on the proctor's machine. It
 serves the room page locally and accepts authenticated remote heartbeats over
 TLS. The page polls `/devices` for each registered device's state and flags.
-The table and expected publication IDs live in memory.
+The device table lives in memory. The console reads expected publication IDs
+from each device's share pointer at startup and after publication, including
+when publication fails partway through. If it cannot read the share, it flags
+publication status as unknown.
 
 ## The page
 
