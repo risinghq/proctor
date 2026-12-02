@@ -49,6 +49,7 @@ Test-ItemState 'kiosk files' {
 Test-ItemState 'kiosk server' {
     $response = Invoke-RestMethod -Uri "$($settings.KioskUrl)state" -TimeoutSec 10
     if ($response.phase -notin @('waiting', 'open', 'closed', 'none')) { throw "Unhealthy phase: $($response.phase)." }
+    if ($settings.ConsoleUrl -and $response.clockSource -ne 'console') { throw 'The console clock has not been received.' }
 }
 if ($settings.ConsoleUrl) {
     Test-ItemState 'console settings' {
@@ -57,8 +58,8 @@ if ($settings.ConsoleUrl) {
         if ($stored.url.TrimEnd('/') -ne $settings.ConsoleUrl -or $stored.device -ne $settings.DeviceNumber) {
             throw 'Installed console settings differ from the config.'
         }
-        if (-not (Test-Path -LiteralPath (Join-Path $settings.DataDir 'console.cred') -PathType Leaf)) {
-            throw 'Console credential is missing.'
+        if ((Read-ConsoleToken -DataDir $settings.DataDir) -cne $settings.ConsoleToken) {
+            throw 'The installed console credential differs from the config.'
         }
     }
     Test-ItemState 'console connection' {

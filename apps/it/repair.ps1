@@ -16,10 +16,11 @@ Start-ScheduledTask -TaskName $settings.ServerTaskName
 $deadline = (Get-Date).AddSeconds(60)
 do {
     try {
-        Invoke-RestMethod -Uri "$($settings.KioskUrl)state" -TimeoutSec 2 | Out-Null
+        $state = Invoke-RestMethod -Uri "$($settings.KioskUrl)state" -TimeoutSec 2
         $sync = Get-ScheduledTask -TaskName $settings.TaskName -ErrorAction Stop
         $info = Get-ScheduledTaskInfo -TaskName $settings.TaskName -ErrorAction Stop
-        if ($sync.State -ne 'Running' -and $info.LastRunTime.Year -ge 2000 -and $info.LastTaskResult -ne 267009) { break }
+        if ($sync.State -ne 'Running' -and $info.LastRunTime.Year -ge 2000 -and $info.LastTaskResult -ne 267009 -and
+            (-not $settings.ConsoleUrl -or $state.clockSource -eq 'console')) { break }
         Start-Sleep -Seconds 1
     }
     catch { Start-Sleep -Seconds 1 }

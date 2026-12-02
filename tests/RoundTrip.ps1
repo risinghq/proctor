@@ -501,6 +501,9 @@ $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset
 $tlsReply = Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
     -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10
 Assert-True ($null -ne $tlsReply.serverTime) 'authenticated heartbeat succeeds over trusted TLS'
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'apps\it\check.ps1') -Config $configPath
+Assert-True ($LASTEXITCODE -eq 0) 'IT check passes on the installed laptop with a trusted console'
+
 try {
     Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
         -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } -TimeoutSec 10 | Out-Null
