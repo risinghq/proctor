@@ -1521,19 +1521,46 @@ function Stop-UserSession {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)][string]$UserName)
 
-    # quser prints one row per session: USERNAME, optional SESSIONNAME, ID, ...
-    $rows = & quser.exe 2>$null | Select-Object -Skip 1
-    foreach ($row in $rows) {
-        if ($row -match '^\s*>?(\S+)\s+(?:\S+\s+)?(\d+)\s+' -and $Matches[1] -eq $UserName) {
-            if ($PSCmdlet.ShouldProcess($UserName, "log off session $($Matches[2])")) {
-                & logoff.exe $Matches[2]
+    $owned = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
+        Where-Object { $_.UserName -and ($_.UserName -split '\\')[-1] -eq $UserName })
+    $sessions = @($owned | Where-Object { $_.SessionId -gt 0 } |
+        Select-Object -ExpandProperty SessionId -Unique)
+    if ($sessions) {
+        if (-not ('Proctor.NativeSessions' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Proctor {
+    public static class NativeSessions {
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSLogoffSession(IntPtr server, int sessionId, bool wait);
+        [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr buffer);
+        public static string UserName(int sessionId) {
+            IntPtr buffer;
+            int bytes;
+            if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, 5, out buffer, out bytes))
+                throw new System.ComponentModel.Win32Exception();
+            try { return Marshal.PtrToStringUni(buffer); }
+            finally { WTSFreeMemory(buffer); }
+        }
+    }
+}
+'@
+        }
+        foreach ($sessionId in $sessions) {
+            if ([Proctor.NativeSessions]::UserName($sessionId) -ne $UserName) { continue }
+            if ($PSCmdlet.ShouldProcess($UserName, "log off session $sessionId")) {
+                if (-not [Proctor.NativeSessions]::WTSLogoffSession([IntPtr]::Zero, $sessionId, $true)) {
+                    throw "Could not log off session $sessionId for ${UserName}: $([ComponentModel.Win32Exception]::new().Message)"
+                }
             }
         }
     }
 
-    # Batch and service logons do not appear in quser but still hold the hive.
-    $owned = Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
-        Where-Object { $_.UserName -and ($_.UserName -split '\\')[-1] -eq $UserName }
     foreach ($process in $owned) {
         if ($PSCmdlet.ShouldProcess("$($process.Name) ($($process.Id))", 'stop student process')) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

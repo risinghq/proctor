@@ -56,16 +56,33 @@ function Get-CurrentExamDir {
     return Resolve-ExamVersion -DataDir 'C:\ProgramData\proctor'
 }
 
-function Invoke-SyncTask {
+function Wait-TaskResult {
+    # The task also runs every minute, so a run can begin between two queries.
+    # 267009 (SCHED_S_TASK_RUNNING) marks a result that is not final.
     param([string]$TaskName)
-    Start-ScheduledTask -TaskName $TaskName
     $deadline = (Get-Date).AddMinutes(2)
     do {
-        Start-Sleep -Seconds 2
         $task = Get-ScheduledTask -TaskName $TaskName
-    } while ($task.State -eq 'Running' -and (Get-Date) -lt $deadline)
-    if ($task.State -eq 'Running') { throw "$TaskName still running after 2 minutes" }
-    $info = Get-ScheduledTaskInfo -TaskName $TaskName
+        $info = Get-ScheduledTaskInfo -TaskName $TaskName
+        if ($task.State -eq 'Ready' -and $info.LastTaskResult -ne 267009) { return $info }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    throw "$TaskName still running after 2 minutes"
+}
+
+function Get-SyncRunResult {
+    # A start is ignored while a run is in progress, and that run may predate
+    # the caller's changes to the share. Wait for it to end first.
+    param([string]$TaskName)
+    Wait-TaskResult -TaskName $TaskName | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+    Start-Sleep -Seconds 2
+    return Wait-TaskResult -TaskName $TaskName
+}
+
+function Invoke-SyncTask {
+    param([string]$TaskName)
+    $info = Get-SyncRunResult -TaskName $TaskName
     Write-Information "  LastTaskResult: $($info.LastTaskResult)"
     if ($info.LastTaskResult -ne 0) {
         Get-Content -Path 'C:\Kiosk\Logs\*.log' -ErrorAction SilentlyContinue
@@ -455,13 +472,7 @@ $examDir = Get-CurrentExamDir
 Assert-True (Test-Path (Join-Path $examDir 'exam.json')) 'cached exam.json present before the denial'
 $shareExamJson = Join-Path $deviceDir 'exam.json'
 icacls.exe $shareExamJson /deny "${shareUser}:R" | Out-Null
-Start-ScheduledTask -TaskName "ExamSync-$userName"
-$deadline = (Get-Date).AddMinutes(2)
-do {
-    Start-Sleep -Seconds 2
-    $task = Get-ScheduledTask -TaskName "ExamSync-$userName"
-} while ($task.State -eq 'Running' -and (Get-Date) -lt $deadline)
-$info = Get-ScheduledTaskInfo -TaskName "ExamSync-$userName"
+$info = Get-SyncRunResult -TaskName "ExamSync-$userName"
 Assert-True ($info.LastTaskResult -ne 0) 'sync task fails when exam.json is unreadable'
 Assert-True ((Get-CurrentExamDir) -eq $examDir) 'failed sync keeps the previous version current'
 Assert-True (Test-Path (Join-Path $examDir 'exam.json')) 'cached exam.json kept on a denied share file'
@@ -748,14 +759,7 @@ foreach ($c in 'wrong-password'.ToCharArray()) {
 }
 Install-ShareCredential -Credential (New-Object System.Management.Automation.PSCredential -ArgumentList $shareUser, $badPassword) `
     -DataDir 'C:\ProgramData\proctor'
-Start-ScheduledTask -TaskName "ExamSync-$userName"
-$deadline = (Get-Date).AddMinutes(2)
-do {
-    Start-Sleep -Seconds 2
-    $task = Get-ScheduledTask -TaskName "ExamSync-$userName"
-} while ($task.State -eq 'Running' -and (Get-Date) -lt $deadline)
-if ($task.State -eq 'Running') { throw "ExamSync-$userName still running after 2 minutes" }
-$info = Get-ScheduledTaskInfo -TaskName "ExamSync-$userName"
+$info = Get-SyncRunResult -TaskName "ExamSync-$userName"
 Write-Information "  LastTaskResult: $($info.LastTaskResult)"
 Assert-True ($info.LastTaskResult -ne 0) 'sync task fails with a bad credential'
 $examDir = Get-CurrentExamDir

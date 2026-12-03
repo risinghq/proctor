@@ -1,4 +1,11 @@
+[tools]
+shellcheck = "0.11.0"
+
+[tasks.lint-shell]
+run = 'shellcheck tools/windows-vm/vm.sh'
+
 [tasks.lint]
+depends = ["lint-shell"]
 run = 'pwsh -NoProfile -File ./tools/check.ps1 -Task lint'
 
 [tasks.test]
