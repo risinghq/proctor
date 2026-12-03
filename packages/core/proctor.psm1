@@ -54,6 +54,7 @@ function Resolve-ProctorConfig {
     $port = Get-ConfigValue -Parameters $Parameters -File $File -Name 'Port' -Default '8471'
     $consoleUrl = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ConsoleUrl' -Default $null
     $consoleToken = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ConsoleToken' -Default $null
+    $consoleFingerprint = Get-ConfigValue -Parameters $Parameters -File $File -Name 'ConsoleFingerprint' -Default $null
 
     # Share accepts either a path under the server ("sidera\Examenes") or a
     # full UNC ("\\server\sidera\Examenes"); in the UNC form the server inside
@@ -93,7 +94,7 @@ function Resolve-ProctorConfig {
     }
     $port = [int]$port
 
-    # The console pair is all or nothing: a URL without a token gets every
+    # URL and token are all or nothing: a URL without a token gets every
     # heartbeat refused, a token without a URL has nowhere to go.
     if (-not [string]::IsNullOrWhiteSpace($consoleUrl)) {
         if ($consoleUrl -notmatch '^https?://[^\s/]+(:\d+)?/?$') {
@@ -110,6 +111,19 @@ function Resolve-ProctorConfig {
     }
     elseif (-not [string]::IsNullOrWhiteSpace($consoleToken)) {
         throw 'ConsoleUrl is required when ConsoleToken is set'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($consoleFingerprint)) {
+        $consoleFingerprint = $null
+    }
+    else {
+        if (-not $consoleUrl -or ([uri]$consoleUrl).Scheme -ne 'https') {
+            throw 'ConsoleFingerprint needs an https ConsoleUrl'
+        }
+        $consoleFingerprint = ($consoleFingerprint -replace '[:\s]', '').ToUpperInvariant()
+        if ($consoleFingerprint -notmatch '^[0-9A-F]{64}$') {
+            throw 'ConsoleFingerprint must be the 64 hex digits the console prints'
+        }
     }
 
     $share = $share -replace '/', '\'
@@ -136,6 +150,7 @@ function Resolve-ProctorConfig {
         Port           = $port
         ConsoleUrl     = $consoleUrl
         ConsoleToken   = $consoleToken
+        ConsoleFingerprint = $consoleFingerprint
         KioskDir       = 'C:\Kiosk'
         DataDir        = 'C:\ProgramData\proctor'
         KioskUrl       = "http://127.0.0.1:$port/"
@@ -418,6 +433,89 @@ function Test-ConsoleAuthorization {
         return $false
     }
     return $Header -ceq "Bearer $Token"
+}
+
+function Get-CertificateFingerprint {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate)
+
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Certificate.RawData)).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+function Invoke-ConsoleRequest {
+    # Returns any HTTP reply, whatever its status, and throws when there is none.
+    # With a fingerprint the server must present exactly that certificate; its
+    # name, issuer and dates are not consulted. Without one Windows decides.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [string]$Method = 'GET',
+        [string]$Body,
+        [string]$Token,
+        [string]$Fingerprint,
+        [int]$TimeoutSec = 10
+    )
+
+    $request = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Uri)
+    $request.Method = $Method
+    $request.Timeout = $TimeoutSec * 1000
+    $request.ReadWriteTimeout = $TimeoutSec * 1000
+    # A redirect would carry the request past the pinned server.
+    $request.AllowAutoRedirect = $false
+    if ($Fingerprint) {
+        # A pooled connection is not validated again, so one accepted under
+        # another fingerprint must not be reused.
+        $request.ConnectionGroupName = $Fingerprint
+        # The callback runs on a thread without a PowerShell runspace, so it
+        # cannot be a script block.
+        if (-not ('Proctor.CertificatePin' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Net.Security;
+using System.Security.Cryptography;
+namespace Proctor {
+    public static class CertificatePin {
+        public static RemoteCertificateValidationCallback For(string fingerprint) {
+            return (sender, certificate, chain, errors) => {
+                if (certificate == null) return false;
+                using (var sha = SHA256.Create()) {
+                    var actual = BitConverter.ToString(sha.ComputeHash(certificate.GetRawCertData())).Replace("-", "");
+                    return string.Equals(actual, fingerprint, StringComparison.OrdinalIgnoreCase);
+                }
+            };
+        }
+    }
+}
+'@
+        }
+        $request.ServerCertificateValidationCallback = [Proctor.CertificatePin]::For($Fingerprint)
+    }
+    if ($Token) { $request.Headers['Authorization'] = "Bearer $Token" }
+    try {
+        if ($Body) {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
+            $request.ContentType = 'application/json; charset=utf-8'
+            $request.ContentLength = $bytes.Length
+            $stream = $request.GetRequestStream()
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        }
+        $response = $request.GetResponse()
+    }
+    catch {
+        $failure = $_.Exception
+        while ($failure -and $failure -isnot [System.Net.WebException]) { $failure = $failure.InnerException }
+        if (-not $failure -or -not $failure.Response) { throw }
+        $response = $failure.Response
+    }
+    try {
+        $reader = New-Object System.IO.StreamReader -ArgumentList $response.GetResponseStream()
+        try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        [pscustomobject]@{ StatusCode = [int]$response.StatusCode; Content = $content }
+    }
+    finally { $response.Close() }
 }
 
 function Get-ConsoleFlag {
@@ -1679,6 +1777,8 @@ Export-ModuleMember -Function @(
     'Install-ShareCredential',
     'Install-ConsoleToken',
     'Read-ConsoleToken',
+    'Get-CertificateFingerprint',
+    'Invoke-ConsoleRequest',
     'Save-ProctorInstallInfo',
     'Read-ProctorInstallInfo',
     'Remove-ProctorData',

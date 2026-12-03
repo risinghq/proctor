@@ -46,10 +46,9 @@ Test-Requirement 'exam share' {
 }
 if ($settings.ConsoleUrl) {
     Test-Requirement 'console TLS connection' {
-        try { Invoke-WebRequest -Uri ($settings.ConsoleUrl + '/') -UseBasicParsing -TimeoutSec 10 | Out-Null }
-        catch {
-            if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 403) { throw }
-        }
+        $reply = Invoke-ConsoleRequest -Uri ($settings.ConsoleUrl + '/') -Fingerprint $settings.ConsoleFingerprint
+        # The room page answers only the console PC; 403 is a laptop's normal reply.
+        if ($reply.StatusCode -notin @(200, 403)) { throw "The console answered $($reply.StatusCode)." }
     }
 }
 if ($failed -gt 0) { exit 1 }
