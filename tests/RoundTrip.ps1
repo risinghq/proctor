@@ -37,6 +37,17 @@ function Get-KioskStatusCode {
     }
 }
 
+function Wait-KioskServer {
+    # A first start on a freshly cloned VM on a busy host has taken over a minute.
+    param([string]$Url)
+    $deadline = (Get-Date).AddMinutes(3)
+    do {
+        if ((Get-KioskStatusCode -Url "$Url/state") -eq 200) { return $true }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+
 function Get-ConsoleStatusCode {
     param([string]$Body)
     try {
@@ -392,16 +403,7 @@ Assert-True ($localHash -eq $fixtureHash) 'copied PDF matches the fixture'
 Write-Information ''
 Write-Information 'Starting the kiosk server...'
 Start-ScheduledTask -TaskName "ExamServer-$userName"
-$ready = $false
-$deadline = (Get-Date).AddSeconds(60)
-do {
-    if ((Get-KioskStatusCode -Url "$kioskBase/state") -eq 200) {
-        $ready = $true
-    } else {
-        Start-Sleep -Seconds 2
-    }
-} while (-not $ready -and (Get-Date) -lt $deadline)
-Assert-True $ready '/state answers on the kiosk port'
+Assert-True (Wait-KioskServer -Url $kioskBase) '/state answers on the kiosk port'
 
 Write-Information ''
 Write-Information 'Checking the waiting phase...'
@@ -723,12 +725,7 @@ Assert-True ($LASTEXITCODE -eq 0) 'reinstall without console settings exits 0'
 Assert-True (-not (Test-Path 'C:\ProgramData\proctor\console.json')) 'reinstall drops console.json'
 Assert-True (-not (Test-Path 'C:\ProgramData\proctor\console.cred')) 'reinstall drops console.cred'
 Start-ScheduledTask -TaskName "ExamServer-$userName"
-$up = $false
-$deadline = (Get-Date).AddSeconds(20)
-while (-not $up -and (Get-Date) -lt $deadline) {
-    if ((Get-KioskStatusCode -Url "$kioskBase/state") -eq 200) { $up = $true } else { Start-Sleep -Seconds 1 }
-}
-Assert-True $up 'kiosk server is back after the reinstall'
+Assert-True (Wait-KioskServer -Url $kioskBase) 'kiosk server is back after the reinstall'
 $state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
 Assert-True ($state.clockSource -eq 'local') 'server falls back to the local clock with no console configured'
 Start-Sleep -Seconds 8
