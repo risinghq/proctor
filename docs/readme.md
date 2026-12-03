@@ -8,3 +8,4 @@
 6. [Console](console.md) — watch the room and drive the exam clock.
 7. [Architecture](architecture.md) — how the pieces fit together.
 8. [Development](development.md) — lint, tests and the CI round trip.
+9. [Test VMs](test-vm.md) — a ready Windows 11 VM with one command.

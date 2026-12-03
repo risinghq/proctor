@@ -5,6 +5,15 @@ on:
   pull_request:
 
 jobs:
+  shell:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: ShellCheck
+        run: shellcheck tools/windows-vm/vm.sh
+
   verify:
     runs-on: blacksmith-2vcpu-windows-2025
     timeout-minutes: 20
