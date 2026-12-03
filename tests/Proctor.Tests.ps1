@@ -766,6 +766,89 @@ Describe 'Resolve-ProctorConfig console keys' {
             }
         } | Should -Throw '*ConsoleUrl*'
     }
+
+    It 'accepts a console fingerprint with colons or lowercase digits' {
+        $config = Resolve-ProctorConfig -Parameters @{
+            Server = 'files'; Share = 'exams'; DeviceNumber = '01'; ExamTitle = 'Exam'
+            ConsoleUrl = 'https://room:8481'; ConsoleToken = 'secret'
+            ConsoleFingerprint = (('ab:' * 32).TrimEnd(':'))
+        }
+
+        $config.ConsoleFingerprint | Should -BeExactly ('AB' * 32)
+    }
+
+    It 'rejects a console fingerprint of the wrong length' {
+        { Resolve-ProctorConfig -Parameters @{
+            Server = 'files'; Share = 'exams'; DeviceNumber = '01'; ExamTitle = 'Exam'
+            ConsoleUrl = 'https://room:8481'; ConsoleToken = 'secret'; ConsoleFingerprint = 'AB' * 20
+        } } | Should -Throw '*64 hex digits*'
+    }
+
+    It 'rejects a console fingerprint without an https URL' {
+        { Resolve-ProctorConfig -Parameters @{
+            Server = 'files'; Share = 'exams'; DeviceNumber = '01'; ExamTitle = 'Exam'
+            ConsoleUrl = 'http://127.0.0.1:8480'; ConsoleToken = 'secret'; ConsoleFingerprint = 'AB' * 32
+        } } | Should -Throw '*https ConsoleUrl*'
+    }
+}
+
+Describe 'Invoke-ConsoleRequest' {
+    BeforeAll {
+        $key = [System.Security.Cryptography.RSA]::Create(2048)
+        $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            'CN=not-the-host-name', $key, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $created = $request.CreateSelfSigned([datetimeoffset]::Now.AddDays(-1), [datetimeoffset]::Now.AddDays(1))
+        # Windows cannot serve TLS with the in-memory key; a reloaded PFX works everywhere.
+        $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $created.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx))
+        $script:fingerprint = Get-CertificateFingerprint -Certificate $certificate
+
+        $server = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $server.Start()
+        $script:uri = "https://127.0.0.1:$($server.LocalEndpoint.Port)/heartbeat"
+        $serving = [powershell]::Create().AddScript({
+            param($Server, $Certificate)
+            while ($true) {
+                $client = $Server.AcceptTcpClient()
+                try {
+                    $tls = [System.Net.Security.SslStream]::new($client.GetStream())
+                    $tls.AuthenticateAsServer($Certificate)
+                    $reader = [System.IO.StreamReader]::new($tls)
+                    $head = @()
+                    while ($line = $reader.ReadLine()) { $head += $line }
+                    $seen = if ($head -contains 'Authorization: Bearer secret') { 'token' } else { 'anonymous' }
+                    $bytes = [System.Text.Encoding]::ASCII.GetBytes(
+                        "HTTP/1.1 401 Unauthorized`r`nContent-Length: $($seen.Length)`r`nConnection: close`r`n`r`n$seen")
+                    $tls.Write($bytes, 0, $bytes.Length)
+                    $tls.Flush()
+                }
+                catch { Write-Verbose $_.Exception.Message }
+                finally { $client.Dispose() }
+            }
+        }).AddArgument($server).AddArgument($certificate)
+        $serving.BeginInvoke() | Out-Null
+    }
+
+    AfterAll {
+        $server.Stop()
+        $serving.Dispose()
+    }
+
+    It 'returns the reply of a server presenting the pinned certificate' {
+        $reply = Invoke-ConsoleRequest -Uri $uri -Fingerprint $fingerprint -Token 'secret'
+
+        $reply.StatusCode | Should -Be 401
+        $reply.Content | Should -Be 'token'
+    }
+
+    It 'refuses a server presenting another certificate' {
+        { Invoke-ConsoleRequest -Uri $uri -Fingerprint ('0' * 64) -Token 'secret' } | Should -Throw
+    }
+
+    It 'refuses an untrusted certificate when nothing is pinned' {
+        { Invoke-ConsoleRequest -Uri $uri -Token 'secret' } | Should -Throw
+    }
 }
 
 Describe 'Get-ExamClock' {

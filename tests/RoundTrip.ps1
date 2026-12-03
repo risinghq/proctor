@@ -37,6 +37,33 @@ function Get-KioskStatusCode {
     }
 }
 
+function Get-FreePort {
+    $probe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+    $probe.Start()
+    $port = $probe.LocalEndpoint.Port
+    $probe.Stop()
+    return $port
+}
+
+function Invoke-TestConsole {
+    # Returns the process and the certificate fingerprint the console printed.
+    param([string]$Arguments)
+    $log = Join-Path $env:TEMP "proctor-console-$([guid]::NewGuid().ToString('N'))"
+    $script = Join-Path -Path $root -ChildPath 'apps\room\console.ps1'
+    $process = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
+        -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$script`" $Arguments" `
+        -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    $deadline = (Get-Date).AddMinutes(2)
+    do {
+        $printed = [string](Get-Content -Path "$log.out" -Raw -ErrorAction SilentlyContinue)
+        if ($printed -match 'consoleFingerprint: ([0-9A-F]{64})') {
+            return [pscustomobject]@{ Process = $process; Fingerprint = $Matches[1] }
+        }
+        Start-Sleep -Milliseconds 500
+    } while (-not $process.HasExited -and (Get-Date) -lt $deadline)
+    throw "the console printed no fingerprint: $(Get-Content -Path "$log.err" -Raw -ErrorAction SilentlyContinue)"
+}
+
 function Wait-KioskServer {
     # A first start on a freshly cloned VM on a busy host has taken over a minute.
     param([string]$Url)
@@ -142,10 +169,8 @@ Assert-True (@($shareAccess | Where-Object { $_ -match 'Everyone|ANONYMOUS LOGON
 
 Write-Information ''
 Write-Information 'Checking console.ps1 rolls back a failed start...'
-$busyProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
-$busyProbe.Start()
-$busyPort = $busyProbe.LocalEndpoint.Port
-$busyProbe.Stop()
+$busyPort = Get-FreePort
+$busyTlsPort = Get-FreePort
 $busyRuleName = "ProctorConsole-$busyPort"
 $busyRuleDescription = 'pre-existing rule from RoundTrip'
 New-NetFirewallRule -DisplayName $busyRuleName -Description $busyRuleDescription `
@@ -156,7 +181,7 @@ $consoleScript = Join-Path -Path $root -ChildPath 'apps\room\console.ps1'
 $busyStdout = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.out"
 $busyStderr = Join-Path -Path $env:TEMP -ChildPath "proctor-console-$busyPort.err"
 $busyProcess = Start-Process -FilePath 'powershell.exe' -Wait -PassThru -NoNewWindow `
-    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -TokensFile `"$tokensFile`"" `
+    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -TlsPort $busyTlsPort -TokensFile `"$tokensFile`"" `
     -RedirectStandardOutput $busyStdout -RedirectStandardError $busyStderr
 $busyExit = $busyProcess.ExitCode
 Remove-Item -Path $busyStdout, $busyStderr -Force -ErrorAction SilentlyContinue
@@ -164,6 +189,7 @@ $squatter.Stop()
 try {
     Assert-True ($busyExit -ne 0) 'console.ps1 exits nonzero when the port is taken'
     Assert-True ($null -eq (Get-UrlAclReservation -Prefix "http://+:$busyPort/")) 'failed console start removes its URL reservation'
+    Assert-True ($null -eq (Get-UrlAclReservation -Prefix "https://+:$busyTlsPort/")) 'failed console start removes its TLS reservation'
     $keptBusyRules = @(Get-NetFirewallRule -DisplayName $busyRuleName -ErrorAction SilentlyContinue)
     Assert-True ($keptBusyRules.Count -eq 1) 'pre-existing firewall rule survives a failed console start'
     Assert-True ($keptBusyRules[0].Description -eq $busyRuleDescription) 'pre-existing firewall rule keeps its definition'
@@ -175,22 +201,11 @@ finally {
 
 Write-Information ''
 Write-Information 'Starting the console...'
-$consoleProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
-$consoleProbe.Start()
-$consolePort = $consoleProbe.LocalEndpoint.Port
-$consoleProbe.Stop()
-$tlsProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
-$tlsProbe.Start()
-$tlsPort = $tlsProbe.LocalEndpoint.Port
-$tlsProbe.Stop()
-$tlsCertificate = New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation 'Cert:\LocalMachine\My'
-$tlsCertFile = Join-Path $env:TEMP "proctor-$tlsPort.cer"
-Export-Certificate -Cert $tlsCertificate -FilePath $tlsCertFile | Out-Null
-Import-Certificate -FilePath $tlsCertFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+$consolePort = Get-FreePort
+$tlsPort = Get-FreePort
 # A test-only skew of ten minutes proves the laptops follow the console
 # clock: a window that opens in five local minutes reads as open to them.
-$consoleProcess = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path -Path $root -ChildPath 'apps\room\console.ps1')`" -Port $consolePort -TokensFile `"$tokensFile`" -ClockSkewSeconds 600 -SharePath `"$shareDir`" -TlsPort $tlsPort -CertificateThumbprint $($tlsCertificate.Thumbprint)"
+$roomConsole = Invoke-TestConsole-Arguments "-Port $consolePort -TokensFile `"$tokensFile`" -ClockSkewSeconds 600 -SharePath `"$shareDir`" -TlsPort $tlsPort"
 $consoleBase = "http://127.0.0.1:$consolePort"
 
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
@@ -205,6 +220,7 @@ $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
     port         = $kioskPort
     consoleUrl   = "https://localhost:$tlsPort"
     consoleToken = $consoleToken
+    consoleFingerprint = $roomConsole.Fingerprint
 } | ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
 
 $shareCredential = New-Object System.Management.Automation.PSCredential -ArgumentList $shareUser, $securePassword
@@ -527,24 +543,35 @@ Assert-True $ready '/devices lists device 01 with its phase within 20 s'
 $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset]::UtcNow).ToString('o')
     phase = 'waiting'; pdfVersion = $null; lockdownMode = 'test'; syncStatus = 'error'; sentAt = ([datetimeoffset]::UtcNow).ToString('o')
 } | ConvertTo-Json -Compress
-$tlsReply = Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
-    -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10
-Assert-True ($null -ne $tlsReply.serverTime) 'authenticated heartbeat succeeds over trusted TLS'
+$tlsRequest = @{ Method = 'POST'; Uri = "https://localhost:$tlsPort/heartbeat"; Fingerprint = $roomConsole.Fingerprint }
+$tlsReply = Invoke-ConsoleRequest @tlsRequest -Body $tlsBeat -Token $tlsToken
+Assert-True ($tlsReply.StatusCode -eq 200 -and ($tlsReply.Content | ConvertFrom-Json).serverTime) 'authenticated heartbeat succeeds over pinned TLS'
 & powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'apps\it\check.ps1') -Config $configPath
-Assert-True ($LASTEXITCODE -eq 0) 'IT check passes on the installed laptop with a trusted console'
+Assert-True ($LASTEXITCODE -eq 0) 'IT check passes on the installed laptop with a pinned console'
 
-try {
-    Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $tlsBeat `
-        -ContentType 'application/json' -Headers @{ Authorization = "Bearer $consoleToken" } -TimeoutSec 10 | Out-Null
-    throw 'a different device token was accepted'
+# The same process just accepted this server, so a refusal here also shows a
+# pooled connection is not handed to a request pinned to something else.
+$otherPinConfig = Join-Path $env:TEMP 'proctor-ci-other-pin.json'
+foreach ($pin in @(('0' * 64), $null)) {
+    $other = Get-Content -Path $configPath -Raw | ConvertFrom-Json
+    $other.consoleFingerprint = $pin
+    $other | ConvertTo-Json | Set-Content -Path $otherPinConfig -Encoding UTF8
+    $output = @(& (Join-Path $root 'apps\it\preflight.ps1') -Config $otherPinConfig -ShareCredential $shareCredential)
+    Assert-True (@($output | Where-Object { $_ -like 'FAIL console TLS connection*' }).Count -eq 1) "preflight refuses the console certificate with fingerprint '$pin'"
 }
-catch { Assert-True ([int]$_.Exception.Response.StatusCode -eq 401) 'device tokens cannot impersonate another device' }
+Remove-Item -Path $otherPinConfig -Force
+
+$secondConsole = Start-Process -FilePath 'powershell.exe' -Wait -PassThru -WindowStyle Hidden `
+    -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $busyPort -TlsPort $tlsPort -TokensFile `"$tokensFile`""
+Assert-True ($secondConsole.ExitCode -ne 0) 'a second console refuses the TLS port of a running one'
+
+$wrongToken = Invoke-ConsoleRequest @tlsRequest -Body $tlsBeat -Token $consoleToken
+Assert-True ($wrongToken.StatusCode -eq 401) 'device tokens cannot impersonate another device'
 $rebootedBeat = $tlsBeat | ConvertFrom-Json
 $rebootedBeat.bootTime = ([datetimeoffset]::UtcNow.AddMinutes(1)).ToString('o')
 $rebootedBeat = $rebootedBeat | ConvertTo-Json -Compress
 1..2 | ForEach-Object {
-    Invoke-RestMethod -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body $rebootedBeat `
-        -ContentType 'application/json' -Headers @{ Authorization = "Bearer $tlsToken" } -TimeoutSec 10 | Out-Null
+    Invoke-ConsoleRequest @tlsRequest -Body $rebootedBeat -Token $tlsToken | Out-Null
 }
 $tlsRow = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '98' }
 Assert-True ($tlsRow.flags -contains 'rebooted') 'reboot alert survives a subsequent heartbeat'
@@ -615,13 +642,11 @@ do {
 Assert-True $reported 'console confirms the exact publication on the laptop'
 
 Write-Information 'Checking room recovery after a restart...'
-$recoveryProbe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
-$recoveryProbe.Start()
-$recoveryPort = $recoveryProbe.LocalEndpoint.Port
-$recoveryProbe.Stop()
+$recoveryPort = Get-FreePort
+$recoveryTlsPort = Get-FreePort
 $recoveryShare = Join-Path $env:TEMP "proctor-recovery-$recoveryPort"
 $recovery = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $recoveryPort -TokensFile `"$tokensFile`" -SharePath `"$recoveryShare`""
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $recoveryPort -TlsPort $recoveryTlsPort -TokensFile `"$tokensFile`" -SharePath `"$recoveryShare`""
 try {
     $recoveryBase = "http://127.0.0.1:$recoveryPort"
     $deadline = (Get-Date).AddSeconds(20)
@@ -645,6 +670,9 @@ finally {
     Remove-Item $recoveryShare -Recurse -Force -ErrorAction SilentlyContinue
     Stop-Process -Id $recovery.Id -Force -ErrorAction SilentlyContinue
     & netsh.exe http delete urlacl "url=http://+:$recoveryPort/" | Out-Null
+    & netsh.exe http delete sslcert "ipport=0.0.0.0:$recoveryTlsPort" | Out-Null
+    & netsh.exe http delete urlacl "url=https://+:$recoveryTlsPort/" | Out-Null
+    Get-NetFirewallRule -DisplayName "ProctorConsole-$recoveryPort*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
 
 
@@ -663,7 +691,17 @@ do {
     }
 } while (-not $offline -and (Get-Date) -lt $deadline)
 Assert-True $offline 'offline flag appears when heartbeats stop'
-Stop-Process -Id $consoleProcess.Id -Force
+Stop-Process -Id $roomConsole.Process.Id -Force
+$roomConsole.Process.WaitForExit()
+
+# The forced stop left the TLS reservation and binding in place.
+Write-Information 'Checking a restarted console keeps its certificate...'
+$restarted = Invoke-TestConsole-Arguments "-Port $consolePort -TokensFile `"$tokensFile`" -TlsPort $tlsPort"
+Assert-True ($restarted.Fingerprint -eq $roomConsole.Fingerprint) 'a restarted console prints the same fingerprint'
+$reply = Invoke-ConsoleRequest -Uri "https://localhost:$tlsPort/" -Fingerprint $roomConsole.Fingerprint
+Assert-True ($reply.StatusCode -in @(200, 403)) 'a restarted console answers over pinned TLS'
+Stop-Process -Id $restarted.Process.Id -Force
+$restarted.Process.WaitForExit()
 
 # A request counter keeps the old console's port answering through the
 # reinstall: a dead endpoint could not prove the server stopped POSTing.
@@ -709,15 +747,14 @@ if ($script:oldBeats['Error']) {
     throw "counter ready failed: $($script:oldBeats['Error'])"
 }
 Assert-True ($script:oldBeats['Ready']) 'counter ready'
-Invoke-WebRequest -Uri "https://localhost:$tlsPort/heartbeat" -Method Post -Body '{}' `
-    -UseBasicParsing -TimeoutSec 10 | Out-Null
+Invoke-ConsoleRequest @tlsRequest -Body '{}' | Out-Null
 Assert-True ($script:oldBeats['Count'] -eq 1) 'probe POST reaches the old console'
 $script:oldBeats['Count'] = 0
 
 Write-Information ''
 Write-Information 'Reinstalling without console settings...'
 Get-Content -Path $configPath -Raw | ConvertFrom-Json |
-    Select-Object -Property * -ExcludeProperty consoleUrl, consoleToken |
+    Select-Object -Property * -ExcludeProperty consoleUrl, consoleToken, consoleFingerprint |
     ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
 & powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\install.ps1') `
     -Config $configPath
@@ -743,9 +780,9 @@ $counterRunspace.Dispose()
 # The forced console stop leaves its TLS binding for the request counter.
 & netsh.exe http delete sslcert "ipport=0.0.0.0:$tlsPort" | Out-Null
 & netsh.exe http delete urlacl "url=https://+:$tlsPort/" | Out-Null
-Remove-Item "Cert:\LocalMachine\Root\$($tlsCertificate.Thumbprint)" -Force
-Remove-Item "Cert:\LocalMachine\My\$($tlsCertificate.Thumbprint)" -Force
-Remove-Item $tlsCertFile -Force
+Get-ChildItem 'Cert:\LocalMachine\My' |
+    Where-Object { (Get-CertificateFingerprint -Certificate $_) -eq $roomConsole.Fingerprint } |
+    Remove-Item -Force
 Get-NetFirewallRule -DisplayName "ProctorConsole-$consolePort*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 Write-Information ''
