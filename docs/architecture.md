@@ -13,8 +13,9 @@ that touches the system.
   created the URL reservation plus its SDDL. Uninstall reads it.
 - `C:\ProgramData\proctor\share.cred` — the share credential,
   DPAPI-encrypted (LocalMachine scope).
-- `C:\ProgramData\proctor\console.json` — the device number and the
-  console URL, written when the laptop is installed against a console.
+- `C:\ProgramData\proctor\console.json` — the device number, console URL and
+  certificate fingerprint, written when the laptop is installed against a
+  console.
 - `C:\ProgramData\proctor\console.cred` — the console token,
   DPAPI-encrypted (LocalMachine scope).
 - `C:\ProgramData\proctor\exam\<yyyyMMddHHmmssfff>` — one folder per exam
@@ -59,7 +60,10 @@ reports `console`, `local` until the first reply lands).
 
 [console.ps1](../apps/room/console.ps1) runs on the proctor's machine. It
 serves the room page locally and accepts authenticated remote heartbeats over
-TLS. The page polls `/devices` for each registered device's state and flags.
+TLS with its own [certificate](console.md#certificate). Laptops pin its
+fingerprint through `Invoke-ConsoleRequest` in
+[proctor.psm1](../packages/core/proctor.psm1), the one path to the console. The
+page polls `/devices` for each registered device's state and flags.
 The device table lives in memory. The console reads expected publication IDs
 from each device's share pointer at startup and after publication, including
 when publication fails partway through. If it cannot read the share, it flags
