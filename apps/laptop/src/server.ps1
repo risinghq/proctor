@@ -83,6 +83,7 @@ if (Test-Path $consolePath) {
         $heartbeatRunspace.SessionStateProxy.SetVariable('beat', @{
             Url       = $consoleSpec.url.TrimEnd('/') + '/heartbeat'
             Token     = $consoleToken
+            Fingerprint = [string]$consoleSpec.fingerprint
             Device    = [string]$consoleSpec.device
             MachineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
             BootTime  = [datetimeoffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime
@@ -118,10 +119,11 @@ if (Test-Path $consolePath) {
                         syncStatus   = $syncStatus
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
-                    $reply = Invoke-RestMethod -Method Post -Uri $beat.Url -Body $body `
-                        -ContentType 'application/json' -TimeoutSec 5 `
-                        -Headers @{ Authorization = "Bearer $($beat.Token)" }
+                    $answer = Invoke-ConsoleRequest -Method POST -Uri $beat.Url -Body $body `
+                        -Token $beat.Token -Fingerprint $beat.Fingerprint -TimeoutSec 5
                     $receivedAt = [datetimeoffset]::Now
+                    if ($answer.StatusCode -ne 200) { throw "the console answered $($answer.StatusCode)" }
+                    $reply = $answer.Content | ConvertFrom-Json
                     $serverTime = [datetimeoffset]::Parse($reply.serverTime, [cultureinfo]::InvariantCulture)
                     $beat.Shared.Offset = Get-ConsoleClockOffset -SentAt $sentAt `
                         -ReceivedAt $receivedAt -ServerTime $serverTime

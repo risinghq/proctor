@@ -45,6 +45,7 @@ over the file. See [config.example.json](../config.example.json).
 | `port` | `-Port` | Loopback port for the kiosk server. | `8471` |
 | `consoleUrl` | `-ConsoleUrl` | HTTPS URL of the [console](console.md), for example `https://console.example.org:8481`. | (no console) |
 | `consoleToken` | `-ConsoleToken` | Device-specific secret from the console token file. Stored DPAPI-encrypted in `console.cred`, never in `install.json`. Required with `consoleUrl`. | (no console) |
+| `consoleFingerprint` | `-ConsoleFingerprint` | The 64 hex digits the console prints. The laptop accepts only that [certificate](console.md#certificate). Needs an HTTPS `consoleUrl`. | (Windows certificate trust) |
 | — | `-Config` | Path to the JSON file. | |
 
 With `-ShareUser` the installer asks for the password on screen; it never

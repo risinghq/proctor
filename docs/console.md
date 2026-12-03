@@ -2,7 +2,7 @@
 
 ```powershell
 .\apps\room\console.ps1 -Port 8480 -TokensFile .\device-tokens.json -SharePath C:\ExamShare `
-    -CertificateThumbprint <thumbprint> -TlsPort 8481
+    -TlsPort 8481
 ```
 
 Run as administrator on one Windows PC in the room. Open the page on the
@@ -13,17 +13,34 @@ this machine's clock.
 
 - Windows 10 or 11, or Windows Server. PowerShell 5.1, included in Windows.
 - Administrator rights, for the URL reservations and firewall rules.
-- A server certificate in `LocalMachine\My` with a private key and a name
-  matching the console URL. Each laptop must trust the issuing certificate
-  authority. Without a certificate, only same-machine heartbeats are accepted.
 - A JSON file mapping each two-digit device number to a unique secret. Create
   a restricted file with:
 
   ```powershell
   .\apps\room\create-tokens.ps1 -OutputPath .\device-tokens.json -DeviceNumber '01','02'
   ```
-- The laptops installed with `consoleUrl` and their own `consoleToken` from
-  that file. See [Install](install.md).
+- The laptops installed with `consoleUrl`, `consoleFingerprint` and their own
+  `consoleToken` from that file. See [Install](install.md).
+
+## Certificate
+
+The first start creates a self-signed certificate named `proctor console` in
+`LocalMachine\My`. Later starts reuse it. The console prints the two values
+each laptop needs:
+
+```text
+consoleUrl: https://ROOM-PC:8481
+consoleFingerprint: <64 hex digits>
+```
+
+A laptop with a fingerprint accepts that certificate and no other. It needs no
+certificate authority and no change to its trusted certificates. A new console
+PC or a new certificate has a new fingerprint: update every laptop's config and
+install again.
+
+To serve a certificate from your own authority, pass
+`-CertificateThumbprint` and leave `consoleFingerprint` out of the config. Its
+name must match the console URL, and each laptop must trust the authority.
 
 ## Publish an exam
 
@@ -38,9 +55,10 @@ The room page and publication endpoint accept requests from the console PC only.
 
 ## What it does
 
-On start the console reserves the room page URL for the current user. With a
-certificate it also binds the TLS port and allows it on Private networks. It
-removes the reservations, binding and firewall rules when it stops normally.
+On start the console reserves the room page URL for the current user, binds the
+certificate to the TLS port and allows that port on Private networks. It
+removes the TLS reservation, binding and firewall rules when it stops normally,
+and the room page reservation if it created it. The certificate stays.
 While it runs it accepts `POST /heartbeat` from the laptops and serves the page, which polls `/devices` every two seconds.
 
 Each registered device has a row with its last heartbeat, phase, PDF version,

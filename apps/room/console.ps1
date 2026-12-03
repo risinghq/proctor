@@ -216,6 +216,18 @@ $page = @'
 
 $sessionKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 $page = $page.Replace('__SESSION__', $sessionKey)
+function Get-ConsoleCertificate {
+    # Laptops pin this certificate, so it is created once and reused. Replacing it
+    # means giving every laptop the new fingerprint.
+    $name = 'proctor console'
+    $existing = Get-ChildItem Cert:\LocalMachine\My |
+        Where-Object { $_.FriendlyName -eq $name -and $_.HasPrivateKey } |
+        Sort-Object NotBefore -Descending | Select-Object -First 1
+    if ($existing) { return $existing }
+    New-SelfSignedCertificate -Subject "CN=$name" -DnsName $env:COMPUTERNAME, 'localhost' -FriendlyName $name `
+        -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)
+}
+
 $prefix = "http://+:$Port/"
 $ruleName = "ProctorConsole-$Port"
 $sessionRuleName = "$ruleName-$PID"
@@ -240,23 +252,38 @@ $createdTlsAcl = $false
 $createdTlsBinding = $false
 $tlsPrefix = "https://+:$TlsPort/"
 $tlsAddress = "0.0.0.0:$TlsPort"
+$appId = '{5f6d3d94-b7af-4499-b19d-b3c0959fc7ac}'
 try {
+    if ($TlsPort -eq $Port) { throw 'The TLS port must differ from the room page port.' }
+    # Checked before anything below replaces state a running console would own.
+    if (Get-NetTCPConnection -State Listen -LocalPort $TlsPort -ErrorAction SilentlyContinue) {
+        throw "The TLS port is in use: $TlsPort"
+    }
     if ($CertificateThumbprint) {
-        if ($TlsPort -eq $Port) { throw 'The TLS port must differ from the room page port.' }
         if ($CertificateThumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid certificate thumbprint.' }
         $certificate = Get-Item "Cert:\LocalMachine\My\$CertificateThumbprint" -ErrorAction Stop
         if (-not $certificate.HasPrivateKey) { throw 'The TLS certificate needs a private key.' }
-        if (Get-UrlAclReservation -Prefix $tlsPrefix) { throw "The TLS URL is already reserved: $tlsPrefix" }
-        $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
-        & netsh.exe http add urlacl "url=$tlsPrefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Could not reserve $tlsPrefix" }
-        $createdTlsAcl = $true
-        & netsh.exe http add sslcert "ipport=$tlsAddress" "certhash=$CertificateThumbprint" 'appid={5f6d3d94-b7af-4499-b19d-b3c0959fc7ac}' | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Could not bind the TLS certificate to $tlsAddress" }
-        $createdTlsBinding = $true
-        $createdTlsRule = New-NetFirewallRule -DisplayName "$sessionRuleName-TLS" -Direction Inbound -Action Allow `
-            -Protocol TCP -LocalPort $TlsPort -Profile Private
     }
+    else { $certificate = Get-ConsoleCertificate }
+    # A console that was killed leaves its reservation and binding behind. Both
+    # are recognised as the console's own and replaced; anyone else's stop the start.
+    $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+    $sddl = "D:(A;;GX;;;$sid)"
+    $reservation = Get-UrlAclReservation -Prefix $tlsPrefix
+    if ($reservation -and $reservation.Sddl -ne $sddl) { throw "The TLS URL is already reserved: $tlsPrefix" }
+    if (-not $reservation) {
+        & netsh.exe http add urlacl "url=$tlsPrefix" "sddl=$sddl" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not reserve $tlsPrefix" }
+    }
+    $createdTlsAcl = $true
+    if ((& netsh.exe http show sslcert "ipport=$tlsAddress" | Out-String) -match $appId) {
+        & netsh.exe http delete sslcert "ipport=$tlsAddress" | Out-Null
+    }
+    & netsh.exe http add sslcert "ipport=$tlsAddress" "certhash=$($certificate.Thumbprint)" "appid=$appId" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not bind the TLS certificate to $tlsAddress" }
+    $createdTlsBinding = $true
+    $createdTlsRule = New-NetFirewallRule -DisplayName "$sessionRuleName-TLS" -Direction Inbound -Action Allow `
+        -Protocol TCP -LocalPort $TlsPort -Profile Private
     if (-not (Get-UrlAclReservation -Prefix $prefix)) {
         $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
         & netsh.exe http add urlacl "url=$prefix" "sddl=D:(A;;GX;;;$sid)" | Out-Null
@@ -268,10 +295,12 @@ try {
 
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add($prefix)
-    if ($CertificateThumbprint) { $listener.Prefixes.Add($tlsPrefix) }
+    $listener.Prefixes.Add($tlsPrefix)
     $listener.Start()
     $listenerStarted = $true
     Write-Information "console listening on $prefix (devices page: http://localhost:$Port/)"
+    Write-Information "consoleUrl: https://$($env:COMPUTERNAME):$TlsPort"
+    Write-Information "consoleFingerprint: $(Get-CertificateFingerprint -Certificate $certificate)"
 
     while ($listener.IsListening) {
         $context = $listener.GetContext()

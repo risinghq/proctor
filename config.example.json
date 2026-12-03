@@ -8,5 +8,6 @@
   "shareUser": "proctor-lectura",
   "port": 8471,
   "consoleUrl": "https://console.example.org:8481",
-  "consoleToken": "room-secret"
+  "consoleToken": "room-secret",
+  "consoleFingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
 }

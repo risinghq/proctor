@@ -13,6 +13,7 @@ param(
     [int]$Port,
     [string]$ConsoleUrl,
     [string]$ConsoleToken,
+    [string]$ConsoleFingerprint,
     [string]$Config
 )
 
@@ -26,7 +27,7 @@ if ($Config) {
     $fileValues = Read-ProctorConfigFile -Path $Config
 }
 $parameters = @{}
-foreach ($name in 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port', 'ConsoleUrl', 'ConsoleToken') {
+foreach ($name in 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port', 'ConsoleUrl', 'ConsoleToken', 'ConsoleFingerprint') {
     if ($PSBoundParameters.ContainsKey($name)) {
         $parameters[$name] = $PSBoundParameters[$name]
     }
@@ -108,7 +109,8 @@ elseif ($proctor.ShareUser) {
 
 if ($proctor.ConsoleUrl) {
     Write-Information 'Storing console settings...'
-    @{ device = $proctor.DeviceNumber; url = $proctor.ConsoleUrl; syncTask = $proctor.TaskName } | ConvertTo-Json |
+    @{ device = $proctor.DeviceNumber; url = $proctor.ConsoleUrl; fingerprint = $proctor.ConsoleFingerprint
+        syncTask = $proctor.TaskName } | ConvertTo-Json |
         Set-Content -Path (Join-Path $proctor.DataDir 'console.json') -Encoding UTF8
     Install-ConsoleToken -Token $proctor.ConsoleToken -DataDir $proctor.DataDir
 }
