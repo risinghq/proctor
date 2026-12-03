@@ -205,7 +205,7 @@ $consolePort = Get-FreePort
 $tlsPort = Get-FreePort
 # A test-only skew of ten minutes proves the laptops follow the console
 # clock: a window that opens in five local minutes reads as open to them.
-$roomConsole = Invoke-TestConsole-Arguments "-Port $consolePort -TokensFile `"$tokensFile`" -ClockSkewSeconds 600 -SharePath `"$shareDir`" -TlsPort $tlsPort"
+$roomConsole = Invoke-TestConsole -Arguments"-Port $consolePort -TokensFile `"$tokensFile`" -ClockSkewSeconds 600 -SharePath `"$shareDir`" -TlsPort $tlsPort"
 $consoleBase = "http://127.0.0.1:$consolePort"
 
 $configPath = Join-Path -Path $env:TEMP -ChildPath 'proctor-ci.json'
@@ -696,7 +696,7 @@ $roomConsole.Process.WaitForExit()
 
 # The forced stop left the TLS reservation and binding in place.
 Write-Information 'Checking a restarted console keeps its certificate...'
-$restarted = Invoke-TestConsole-Arguments "-Port $consolePort -TokensFile `"$tokensFile`" -TlsPort $tlsPort"
+$restarted = Invoke-TestConsole -Arguments"-Port $consolePort -TokensFile `"$tokensFile`" -TlsPort $tlsPort"
 Assert-True ($restarted.Fingerprint -eq $roomConsole.Fingerprint) 'a restarted console prints the same fingerprint'
 $reply = Invoke-ConsoleRequest -Uri "https://localhost:$tlsPort/" -Fingerprint $roomConsole.Fingerprint
 Assert-True ($reply.StatusCode -in @(200, 403)) 'a restarted console answers over pinned TLS'
