@@ -935,6 +935,13 @@ Describe 'Read-ConsoleHeartbeat' {
         $beat.SentAt | Should -Be ([datetimeoffset]'2026-03-10T09:00:00+00:00')
     }
 
+    It 'reads how long the exam page has been silent, when the laptop says' {
+        $spec = $beatJson | ConvertFrom-Json
+        (Read-ConsoleHeartbeat -Json $beatJson).PageSilentSeconds | Should -BeNullOrEmpty
+        $spec | Add-Member -NotePropertyName pageSilentSeconds -NotePropertyValue 42
+        (Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress)).PageSilentSeconds | Should -Be 42
+    }
+
     It 'allows a null pdfVersion' {
         $beat = Read-ConsoleHeartbeat -Json '{ "device": "01", "machineId": "m", "bootTime": "2026-03-10T08:00:00Z", "phase": "none", "pdfVersion": null, "lockdownMode": "AssignedAccess", "sentAt": "2026-03-10T09:00:00Z" }'
         $beat.PdfVersion | Should -BeNullOrEmpty
@@ -1087,6 +1094,39 @@ Describe 'Get-ConsoleDeviceRow' {
     It 'flags nothing on a healthy device' {
         $rows = Get-ConsoleDeviceRow -Devices @{ '01' = Get-ConsoleEntry } -Now ([datetimeoffset]::UtcNow)
         @($rows)[0].flags | Should -BeNullOrEmpty
+    }
+
+    It 'flags a silent exam page after 15 s, and only on a laptop that still reports' {
+        $now = [datetimeoffset]::UtcNow
+        $silent = Get-ConsoleEntry -LastSeen $now
+        $silent.PageSilentSeconds = 15
+        $gone = Get-ConsoleEntry -LastSeen $now.AddSeconds(-20)
+        $gone.PageSilentSeconds = 60
+        $live = Get-ConsoleEntry -LastSeen $now
+        $live.PageSilentSeconds = 14
+
+        $rows = @(Get-ConsoleDeviceRow -Devices @{ '01' = $silent; '02' = $gone; '03' = $live } -Now $now)
+
+        $rows[0].flags | Should -Be @('page-silent')
+        $rows[1].flags | Should -Be @('offline')
+        $rows[2].flags | Should -BeNullOrEmpty
+    }
+
+    It 'dates a flag from when it appeared, until it clears' {
+        $start = [datetimeoffset]'2026-03-10T09:00:00+00:00'
+        $seen = @{}
+        function Get-Since {
+            param([string[]]$Flags, [int]$Minute)
+            $row = [pscustomobject]@{ device = '01'; lastSeen = '2026-03-10T08:59:00.0000000+00:00'; flags = $Flags }
+            Add-ConsoleFlagSince -Rows @($row) -Seen $seen -Now $start.AddMinutes($Minute)
+            $row.flagSince
+        }
+
+        $first = (Get-Since -Flags 'page-silent' -Minute 0)['page-silent']
+        (Get-Since -Flags 'page-silent' -Minute 5)['page-silent'] | Should -Be $first
+        $null = Get-Since -Flags @() -Minute 6
+        (Get-Since -Flags 'page-silent' -Minute 7)['page-silent'] | Should -Not -Be $first
+        (Get-Since -Flags 'offline' -Minute 8)['offline'] | Should -Be '2026-03-10T08:59:00.0000000+00:00'
     }
 
     It 'flags offline after 15 s without a heartbeat' {
@@ -1255,5 +1295,70 @@ Describe 'Room publication recovery' {
             Set-Content -LiteralPath (Join-Path $device 'publication.txt') -Value ([guid]::NewGuid().ToString('N'))
         }
         { Get-RoomPublication -SharePath $share -Devices @('01') } | Should -Throw '*Multiple*'
+    }
+}
+
+Describe 'Room schedule changes' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')
+        $script:now = [datetimeoffset]'2026-03-10T09:00:00+00:00'
+    }
+
+    BeforeEach {
+        $share = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        foreach ($name in 'Device 01', 'Dispositivo 02') {
+            New-Item -ItemType Directory -Path (Join-Path $share $name) -Force | Out-Null
+        }
+        $null = & (Join-Path $PSScriptRoot '..\apps\room\publish.ps1') -Pdf (Join-Path $PSScriptRoot 'fixtures\exam.pdf') `
+            -SharePath $share -DeviceFolder 'Device 01', 'Dispositivo 02' -Title 'Midterm' `
+            -OpensAt $now.AddHours(1) -ClosesAt $now.AddHours(2)
+
+        function Get-Published {
+            Get-RoomExam -SharePath $share -Publications (Get-RoomPublication -SharePath $share -Devices @('01', '02'))
+        }
+    }
+
+    It 'lists one exam with every folder that points at it' {
+        $exam = @(Get-Published)
+
+        $exam.Count | Should -Be 1
+        $exam[0].title | Should -Be 'Midterm'
+        $exam[0].folders | Should -Be @('Device 01', 'Dispositivo 02')
+        [datetimeoffset]$exam[0].opensAt | Should -Be $now.AddHours(1)
+    }
+
+    It 'closes an unopened exam now with the same PDF in every folder' {
+        $before = Get-Published
+
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $before.id -Action close -Now $now
+
+        $after = @(Get-Published)
+        $after.Count | Should -Be 1
+        $after[0].id | Should -Not -Be $before.id
+        $after[0].folders | Should -Be $before.folders
+        [datetimeoffset]$after[0].closesAt | Should -Be $now
+        [datetimeoffset]$after[0].opensAt | Should -BeLessThan $now
+        $pdf = Join-Path $share "Dispositivo 02\publications\$($after[0].id)\Exam.pdf"
+        (Get-FileHash $pdf).Hash | Should -Be (Get-FileHash (Join-Path $PSScriptRoot 'fixtures\exam.pdf')).Hash
+    }
+
+    It 'starts an exam now and keeps its closing time' {
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id (Get-Published).id -Action start -Now $now
+
+        [datetimeoffset](Get-Published).opensAt | Should -Be $now
+        [datetimeoffset](Get-Published).closesAt | Should -Be $now.AddHours(2)
+    }
+
+    It 'refuses a publication that was replaced meanwhile' {
+        $old = (Get-Published).id
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $old -Action start -Now $now
+
+        { Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $old -Action close -Now $now } |
+            Should -Throw '*no longer current*'
+    }
+
+    It 'refuses to reopen a closed exam' {
+        { Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id (Get-Published).id -Action start -Now $now.AddHours(3) } |
+            Should -Throw '*already closed*'
     }
 }

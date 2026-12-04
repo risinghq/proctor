@@ -657,6 +657,20 @@ do {
 } while (-not $reported -and (Get-Date) -lt $deadline)
 Assert-True $reported 'console confirms the exact publication on the laptop'
 
+Write-Information 'Closing the exam from the room console...'
+$listed = Invoke-RestMethod -Uri "$consoleBase/publication" -TimeoutSec 10
+$current = @($listed.exams) | Where-Object { $_.id -eq $publicationId }
+Assert-True ($current.title -eq 'Console exam') 'console lists the current publication'
+$change = @{ id = $publicationId; action = 'close' } | ConvertTo-Json -Compress
+$closing = Invoke-WebRequest -Uri "$consoleBase/reschedule" -Method Post -Body $change -ContentType 'application/json' `
+    -Headers @{ Origin = $consoleBase; 'X-Proctor-Session' = $match.Groups[1].Value } -UseBasicParsing
+Assert-True ($closing.StatusCode -eq 200) 'console closes the exam without a new upload'
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
+Assert-True ($state.phase -eq 'closed') 'the laptop reads the exam as closed'
+$publicationId = (Get-Content (Join-Path (Get-CurrentExamDir) 'publication.txt') -Raw).Trim()
+Assert-True ($publicationId -ne $current.id) 'closing publishes a new version'
+
 Write-Information 'Checking room recovery after a restart...'
 $recoveryPort = Get-FreePort
 $recoveryTlsPort = Get-FreePort
