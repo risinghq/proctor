@@ -1761,7 +1761,8 @@ function Get-LogonNotice {
     param()
 
     $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop
-    return "$($policy.legalnoticecaption)$($policy.legalnoticetext)".Trim()
+    # A stock Windows 11 holds one NUL character in the empty notice text.
+    return "$($policy.legalnoticecaption)$($policy.legalnoticetext)".Replace("`0", '').Trim()
 }
 
 function Add-KioskUrlAcl {
