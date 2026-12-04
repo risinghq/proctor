@@ -191,7 +191,8 @@ function Read-ProctorSetting {
 
     $parameters = @{}
     foreach ($name in $script:SettingNames) {
-        if ($Bound.Contains($name)) { $parameters[$name] = $Bound[$name] }
+        # Windows PowerShell 5.1 cannot call Contains on $PSBoundParameters.
+        if ($Bound.Keys -contains $name) { $parameters[$name] = $Bound[$name] }
     }
     $file = @{}
     if ($Config) { $file = Read-ProctorConfigFile -Path $Config }
