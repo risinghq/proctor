@@ -13,6 +13,7 @@ param(
     [int]$Port,
     [string]$ConsoleUrl,
     [string]$ConsoleToken,
+    [string]$ConsoleTokensFile,
     [string]$ConsoleFingerprint,
     [string]$Config
 )
@@ -22,17 +23,7 @@ $InformationPreference = 'Continue'
 
 Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
 
-$fileValues = @{}
-if ($Config) {
-    $fileValues = Read-ProctorConfigFile -Path $Config
-}
-$parameters = @{}
-foreach ($name in 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port', 'ConsoleUrl', 'ConsoleToken', 'ConsoleFingerprint') {
-    if ($PSBoundParameters.ContainsKey($name)) {
-        $parameters[$name] = $PSBoundParameters[$name]
-    }
-}
-$proctor = Resolve-ProctorConfig -Parameters $parameters -File $fileValues
+$proctor = Read-ProctorSetting -Bound $PSBoundParameters -Config $Config
 
 $credential = $ShareCredential
 $credPath = Join-Path $proctor.DataDir 'share.cred'
@@ -64,28 +55,7 @@ if ($proctor.ConsoleUrl) {
 }
 Write-Information ''
 
-# A recorded port is the port of a previous install: a different one would
-# orphan its URL reservation, so a port change requires an uninstall first.
-$priorInfo = $null
-if (Test-Path (Join-Path $proctor.DataDir 'install.json')) {
-    try {
-        $priorInfo = Read-ProctorInstallInfo -DataDir $proctor.DataDir
-    }
-    catch {
-        throw 'unreadable install.json; run uninstall.ps1 first'
-    }
-}
-if (-not (Test-PortChangeAllowed -PriorInfo $priorInfo -Port $proctor.Port)) {
-    throw "proctor is installed on port $($priorInfo.port); run uninstall.ps1 before installing on port $($proctor.Port)"
-}
-
-# A foreign reservation on the port means the kiosk server can never
-# listen; fail before the install changes anything so a retry stays clean.
-$reservation = Get-UrlAclReservation -Prefix $proctor.KioskUrl
-$urlAclPlan = Get-UrlAclPlan -Exists ($null -ne $reservation) -Sddl $reservation.Sddl -PriorInfo $priorInfo -Port $proctor.Port
-if ($urlAclPlan -eq 'Fail') {
-    throw "URL prefix $($proctor.KioskUrl) is already reserved by $($reservation.User) (netsh http show urlacl url=$($proctor.KioskUrl)). Pick a different -Port or remove that reservation."
-}
+$urlAclPlan = Get-KioskUrlPlan -Config $proctor
 
 Write-Information 'Creating kiosk folder...'
 New-KioskFolder -Path $proctor.KioskDir

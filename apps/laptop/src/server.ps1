@@ -54,6 +54,12 @@ $script:lastBadJson = $null
 # at launch, so a page that never loads reads as silent too.
 $script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null
         PageSeenAt = [datetimeoffset]::UtcNow })
+$script:pageSeen = $false
+
+function Register-PageRead {
+    $script:beat.PageSeenAt = [datetimeoffset]::UtcNow
+    $script:pageSeen = $true
+}
 $heartbeat = $null
 $heartbeatRunspace = $null
 $consolePath = Join-Path $DataDir 'console.json'
@@ -142,8 +148,6 @@ function Get-KioskState {
     # pointer can never mix a new PDF with an old schedule.
     param([string]$VersionDir)
 
-    # Only the page's routes read the state, so each read proves the page is alive.
-    $script:beat.PageSeenAt = [datetimeoffset]::UtcNow
     $raw = $null
     $examJsonPath = if ($VersionDir) { Join-Path $VersionDir 'exam.json' } else { $null }
     if ($examJsonPath -and (Test-Path $examJsonPath)) {
@@ -191,6 +195,8 @@ while ($listener.IsListening) {
                 -ContentType 'text/html; charset=utf-8'
         }
         elseif ($path -eq '/state') {
+            # check.ps1 asks too, and must not pass for the student's screen.
+            if ($context.Request.QueryString['from'] -ne 'check') { Register-PageRead }
             $state = Get-KioskState -VersionDir (Resolve-ExamVersion -DataDir $DataDir)
             $json = @{
                 phase            = $state.Phase
@@ -199,12 +205,14 @@ while ($listener.IsListening) {
                 secondsLeft      = $state.SecondsLeft
                 pdfVersion       = $script:pdfVersion
                 clockSource      = if ($null -ne $script:beat.Offset) { 'console' } else { 'local' }
+                pageSeen         = $script:pageSeen
             } | ConvertTo-Json -Compress
             Send-Response -Context $context -StatusCode 200 `
                 -Bytes ([System.Text.Encoding]::UTF8.GetBytes($json)) `
                 -ContentType 'application/json; charset=utf-8'
         }
         elseif ($path -eq '/exam.pdf') {
+            Register-PageRead
             $versionDir = Resolve-ExamVersion -DataDir $DataDir
             $state = Get-KioskState -VersionDir $versionDir
             $pdfPath = if ($versionDir) { Join-Path $versionDir 'Exam.pdf' } else { $null }

@@ -11,6 +11,11 @@ param(
     [string]$ShareUser,
     [string]$UserName,
     [int]$Port,
+    # Accepted so the arguments of an install also uninstall it.
+    [string]$ConsoleUrl,
+    [string]$ConsoleToken,
+    [string]$ConsoleTokensFile,
+    [string]$ConsoleFingerprint,
     [string]$Config,
     [switch]$Force
 )

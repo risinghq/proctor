@@ -160,6 +160,73 @@ function Resolve-ProctorConfig {
     }
 }
 
+$script:SettingNames = 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port',
+    'ConsoleUrl', 'ConsoleToken', 'ConsoleTokensFile', 'ConsoleFingerprint'
+
+function Get-ConsoleTokenFromFile {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DeviceNumber
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Console tokens file not found: $Path" }
+    $tokens = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    $token = $tokens.PSObject.Properties[$DeviceNumber]
+    if (-not $token) { throw "The console tokens file has no token for device '$DeviceNumber': $Path" }
+    return [string]$token.Value
+}
+
+function Read-ProctorSetting {
+    # The settings an IT script runs with: its own parameters over the config
+    # file. With UseRecord and neither given, the ones install recorded.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Bound,
+        [string]$Config,
+        [switch]$UseRecord,
+        [string]$DataDir = 'C:\ProgramData\proctor'
+    )
+
+    $parameters = @{}
+    foreach ($name in $script:SettingNames) {
+        if ($Bound.Contains($name)) { $parameters[$name] = $Bound[$name] }
+    }
+    $file = @{}
+    if ($Config) { $file = Read-ProctorConfigFile -Path $Config }
+
+    if ($UseRecord -and -not $Config -and $parameters.Count -eq 0) {
+        $info = Read-ProctorInstallInfo -DataDir $DataDir
+        if (-not $info -or -not $info.PSObject.Properties['settings']) {
+            throw 'This laptop has no install record of its settings. Pass -Config or the install parameters.'
+        }
+        foreach ($property in $info.settings.PSObject.Properties) {
+            if ($null -ne $property.Value) { $parameters[$property.Name] = [string]$property.Value }
+        }
+        if ($parameters['ConsoleUrl']) { $parameters['ConsoleToken'] = Read-ConsoleToken -DataDir $DataDir }
+    }
+
+    # A tokens file named on the command line outranks a token in the config,
+    # so one shared config can serve every laptop.
+    $tokensFile = $null
+    if (-not $parameters['ConsoleToken']) {
+        if ($parameters['ConsoleTokensFile']) { $tokensFile = $parameters['ConsoleTokensFile'] }
+        elseif (-not $file['consoleToken'] -and $file['consoleTokensFile']) {
+            $tokensFile = $file['consoleTokensFile']
+            if (-not [System.IO.Path]::IsPathRooted($tokensFile)) {
+                $tokensFile = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Config).ProviderPath) $tokensFile
+            }
+        }
+    }
+    if ($tokensFile) {
+        $device = Get-ConfigValue -Parameters $parameters -File $file -Name 'DeviceNumber' -Default ''
+        $parameters['ConsoleToken'] = Get-ConsoleTokenFromFile -Path $tokensFile -DeviceNumber $device
+    }
+
+    return Resolve-ProctorConfig -Parameters $parameters -File $file
+}
+
 function Get-UninstallUserName {
     [CmdletBinding()]
     [OutputType([string])]
@@ -1274,13 +1341,23 @@ function Save-ProctorInstallInfo {
 
     # The port lives here so uninstall removes the URL ACL install added,
     # even when uninstall is called with only -UserName. urlAclCreated
-    # records whether the reservation is Proctor's to delete.
+    # records whether the reservation is Proctor's to delete. check and repair
+    # run from settings, which holds no secret. installedAt tells check
+    # whether Windows has restarted since.
     $path = Join-Path $Config.DataDir 'install.json'
     if ($PSCmdlet.ShouldProcess($path, 'write install metadata')) {
         New-Item -Path $Config.DataDir -ItemType Directory -Force | Out-Null
         Set-ProctorDataAcl -Path $Config.DataDir
-        @{ port = $Config.Port; urlAclCreated = $UrlAclCreated; urlAclSddl = $UrlAclSddl } | ConvertTo-Json |
-            Set-Content -Path $path -Encoding UTF8
+        $settings = [ordered]@{
+            server = $Config.Server; share = $Config.Share; userPrefix = $Config.UserPrefix
+            deviceNumber = $Config.DeviceNumber; examTitle = $Config.ExamTitle; language = $Config.Language
+            shareUser = $Config.ShareUser; port = $Config.Port
+            consoleUrl = $Config.ConsoleUrl; consoleFingerprint = $Config.ConsoleFingerprint
+        }
+        [ordered]@{
+            port = $Config.Port; urlAclCreated = $UrlAclCreated; urlAclSddl = $UrlAclSddl
+            installedAt = [datetimeoffset]::Now.ToString('o'); settings = $settings
+        } | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8
     }
 }
 
@@ -1649,6 +1726,43 @@ function Test-PortChangeAllowed {
     return [int]$PriorInfo.port -eq $Port
 }
 
+function Get-KioskUrlPlan {
+    # What install will do with the kiosk's URL reservation. Throws when this
+    # laptop cannot take these settings, before anything has changed.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Config)
+
+    $priorInfo = $null
+    if (Test-Path (Join-Path $Config.DataDir 'install.json')) {
+        try { $priorInfo = Read-ProctorInstallInfo -DataDir $Config.DataDir }
+        catch { throw 'unreadable install.json; run uninstall.ps1 first' }
+    }
+    # A recorded port is the port of a previous install: a different one would
+    # orphan its URL reservation, so a port change requires an uninstall first.
+    if (-not (Test-PortChangeAllowed -PriorInfo $priorInfo -Port $Config.Port)) {
+        throw "proctor is installed on port $($priorInfo.port); run uninstall.ps1 before installing on port $($Config.Port)"
+    }
+    # A foreign reservation on the port means the kiosk server can never listen.
+    $reservation = Get-UrlAclReservation -Prefix $Config.KioskUrl
+    $plan = Get-UrlAclPlan -Exists ($null -ne $reservation) -Sddl $reservation.Sddl -PriorInfo $priorInfo -Port $Config.Port
+    if ($plan -eq 'Fail') {
+        throw "URL prefix $($Config.KioskUrl) is already reserved by $($reservation.User) (netsh http show urlacl url=$($Config.KioskUrl)). Pick a different -Port or remove that reservation."
+    }
+    return $plan
+}
+
+function Get-LogonNotice {
+    # Windows shows a logon notice before it signs anyone in, which stops
+    # the student's automatic sign-in.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop
+    return "$($policy.legalnoticecaption)$($policy.legalnoticetext)".Trim()
+}
+
 function Add-KioskUrlAcl {
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([bool])]
@@ -1846,6 +1960,10 @@ Export-ModuleMember -Function @(
     'Get-ConfigValue',
     'Read-ProctorConfigFile',
     'Resolve-ProctorConfig',
+    'Get-ConsoleTokenFromFile',
+    'Read-ProctorSetting',
+    'Get-KioskUrlPlan',
+    'Get-LogonNotice',
     'Get-UninstallUserName',
     'Expand-ProctorTemplate',
     'Get-ExamState',
