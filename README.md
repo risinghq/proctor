@@ -5,6 +5,11 @@ PDF to its SMB share; the laptop shows it full screen during the scheduled
 window and nothing else. Students answer on paper. Uninstalling removes what
 the install added.
 
+<p align="center">
+  <a href="docs/exam-window.md"><img src="docs/images/student-open.png" alt="The student's screen: the exam with the time remaining" width="49%"></a>
+  <a href="docs/console.md"><img src="docs/images/console.png" alt="The room console: the published exam and the state of each laptop" width="49%"></a>
+</p>
+
 ```powershell
 .\apps\it\install.ps1 -Config .\config.json
 ```

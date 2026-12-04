@@ -22,6 +22,18 @@ page and the room page in headless Edge or Chrome, answer their requests and
 stop answering, to check what a person sees. They are skipped on a machine with
 neither browser.
 
+## Screenshots
+
+```
+mise run screenshots
+```
+
+[tools/screenshots.ps1](../tools/screenshots.ps1) renders the student page and
+the room page with sample data into [docs/images](images). Run it after a
+change to either page and commit the images. It needs Edge, Chrome or
+Chromium. A drawn sample sheet stands in for the PDF viewer, which a headless
+browser leaves blank.
+
 ## Round trip
 
 CI runs [tests/RoundTrip.ps1](../tests/RoundTrip.ps1) on a Windows runner

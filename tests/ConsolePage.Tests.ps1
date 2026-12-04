@@ -1,11 +1,11 @@
 BeforeDiscovery {
-    . (Join-Path $PSScriptRoot 'Browser.ps1')
+    . (Join-Path $PSScriptRoot '..\tools\browser.ps1')
     $script:browserPath = Find-Browser
 }
 
 Describe 'console page in a browser' -Skip:(-not $script:browserPath) -ForEach @{ Browser = $script:browserPath } {
     BeforeAll {
-        . (Join-Path $PSScriptRoot 'Browser.ps1')
+        . (Join-Path $PSScriptRoot '..\tools\browser.ps1')
         . (Join-Path $PSScriptRoot '..\apps\room\page.ps1')
         $files = Get-ConsolePage -Language en -SessionKey 'abc'
 

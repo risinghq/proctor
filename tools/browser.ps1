@@ -1,4 +1,5 @@
-# Loads a page in headless Edge or Chrome for the browser tests.
+# Loads a page in headless Edge or Chrome, for the browser tests and the
+# screenshots.
 
 function Find-Browser {
     @(
@@ -24,10 +25,11 @@ function Close-BrowserRun {
     }
 }
 
-function Get-PageDom {
-    # Returns the DOM of / after Seconds of page time. Respond is called with
-    # each requested path and returns @{ Bytes; ContentType } or @{ Status }.
-    param([string]$Browser, [scriptblock]$Respond, [int]$Seconds, [string]$WorkDir)
+function Invoke-PageRun {
+    # Loads / for Seconds of page time and returns what the browser printed.
+    # Output says what to produce. Respond is called with each requested path
+    # and returns @{ Bytes; ContentType } or @{ Status }.
+    param([string]$Browser, [scriptblock]$Respond, [int]$Seconds, [string]$WorkDir, [string[]]$Output)
 
     $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $probe.Start()
@@ -39,13 +41,13 @@ function Get-PageDom {
 
     $run = Join-Path $WorkDir ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $run | Out-Null
-    $out = Join-Path $run 'dom.html'
+    $out = Join-Path $run 'stdout.txt'
+    # A basic password store keeps Linux Chrome from waiting on a locked keyring.
+    $arguments = @('--headless', '--disable-gpu', '--no-first-run', '--password-store=basic',
+        "--user-data-dir=`"$(Join-Path $run 'profile')`"", "--virtual-time-budget=$($Seconds * 1000)") +
+        $Output + "http://localhost:$port/"
     $process = Start-Process -FilePath $Browser -PassThru -RedirectStandardOutput $out `
-        -RedirectStandardError (Join-Path $run 'browser.log') -ArgumentList @(
-        # A basic password store keeps Linux Chrome from waiting on a locked keyring.
-        '--headless', '--disable-gpu', '--no-first-run', '--password-store=basic',
-        "--user-data-dir=`"$(Join-Path $run 'profile')`"",
-        "--virtual-time-budget=$($Seconds * 1000)", '--dump-dom', "http://localhost:$port/")
+        -RedirectStandardError (Join-Path $run 'browser.log') -ArgumentList $arguments
     try {
         $deadline = (Get-Date).AddSeconds(60)
         $pending = $listener.GetContextAsync()
@@ -69,6 +71,21 @@ function Get-PageDom {
         $listener.Close()
     }
     return Get-Content -LiteralPath $out -Raw -Encoding UTF8
+}
+
+function Get-PageDom {
+    param([string]$Browser, [scriptblock]$Respond, [int]$Seconds, [string]$WorkDir)
+
+    Invoke-PageRun @PSBoundParameters -Output '--dump-dom'
+}
+
+function Save-PageScreenshot {
+    param([string]$Browser, [scriptblock]$Respond, [int]$Seconds, [string]$WorkDir,
+        [string]$Path, [int]$Width, [int]$Height)
+
+    $null = Invoke-PageRun -Browser $Browser -Respond $Respond -Seconds $Seconds -WorkDir $WorkDir `
+        -Output "--screenshot=`"$Path`"", "--window-size=$Width,$Height", '--hide-scrollbars'
+    if (-not (Test-Path -LiteralPath $Path)) { throw "the browser wrote no screenshot to $Path" }
 }
 
 function Get-JsonAnswer {
