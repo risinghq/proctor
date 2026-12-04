@@ -1206,6 +1206,33 @@ Describe 'Room publication' {
     }
 }
 
+Describe 'Get-ConsolePage' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..\apps\room\page.ps1')
+    }
+
+    It 'fills the language and session key into the HTML and nowhere else' {
+        $page = Get-ConsolePage -Language 'es' -SessionKey 'abc123'
+        $html = [Text.Encoding]::UTF8.GetString($page['/'].Bytes)
+
+        $html | Should -BeLike '*<html lang="es">*'
+        $html | Should -BeLike '*name="proctor-session" content="abc123"*'
+        $html | Should -Not -BeLike '*{{*'
+        [Text.Encoding]::UTF8.GetString($page['/console.js'].Bytes) | Should -Not -BeLike '*abc123*'
+    }
+
+    It 'serves the script and style the HTML asks for, with UTF-8 types' {
+        $page = Get-ConsolePage -Language 'en' -SessionKey 'abc123'
+        $html = [Text.Encoding]::UTF8.GetString($page['/'].Bytes)
+
+        foreach ($path in [regex]::Matches($html, '(?:src|href)="(/[^"]+)"') | ForEach-Object { $_.Groups[1].Value }) {
+            $page[$path].ContentType | Should -BeLike '*charset=utf-8'
+            $page[$path].Bytes.Length | Should -BeGreaterThan 0
+        }
+        [Text.Encoding]::UTF8.GetString($page['/console.js'].Bytes) | Should -BeLike '*Cerrar ahora*'
+    }
+}
+
 Describe 'Room publication recovery' {
     It 'reads each device publication from the share' {
         . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')

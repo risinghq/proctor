@@ -620,8 +620,10 @@ Remove-Item -Path (Join-Path $deviceDir 'exam.json') -Force
 
 Write-Information 'Publishing from the room console...'
 $page = (Invoke-WebRequest -Uri "$consoleBase/" -UseBasicParsing).Content
-$match = [regex]::Match($page, "'X-Proctor-Session': '([0-9a-f]+)'")
+$match = [regex]::Match($page, 'name="proctor-session" content="([0-9a-f]+)"')
 Assert-True $match.Success 'room page carries a session key'
+$assets = Invoke-WebRequest -Uri "$consoleBase/console.js" -UseBasicParsing
+Assert-True ($assets.StatusCode -eq 200) 'console serves the room page script'
 $publication = @{
     pdf = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
     title = 'Console exam'
@@ -667,7 +669,7 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $recoveryShare 'Device 01') -Force | Out-Null
     Copy-Item (Join-Path $deviceDir 'publication.txt') (Join-Path $recoveryShare 'Device 01')
     $recoveryPage = (Invoke-WebRequest -Uri "$recoveryBase/" -UseBasicParsing).Content
-    $recoveryKey = [regex]::Match($recoveryPage, "'X-Proctor-Session': '([0-9a-f]+)'").Groups[1].Value
+    $recoveryKey = [regex]::Match($recoveryPage, 'name="proctor-session" content="([0-9a-f]+)"').Groups[1].Value
     Invoke-WebRequest -Uri "$recoveryBase/recover" -Method Post -UseBasicParsing `
         -Headers @{ Origin = $recoveryBase; 'X-Proctor-Session' = $recoveryKey } | Out-Null
     $recoveryDevice = (Invoke-RestMethod -Uri "$recoveryBase/devices") | Where-Object { $_.device -eq '01' }
