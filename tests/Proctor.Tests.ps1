@@ -662,6 +662,19 @@ Describe 'Read-ProctorSetting' {
     }
 }
 
+Describe 'Get-LogonNotice' {
+    It 'reads the notice <Caption>/<Text> as <Expected>' -ForEach @(
+        @{ Caption = ''; Text = "`0"; Expected = '' }
+        @{ Caption = 'Exam room'; Text = "`0"; Expected = 'Exam room' }
+        @{ Caption = ''; Text = 'Authorised use only'; Expected = 'Authorised use only' }
+    ) {
+        Mock -ModuleName proctor Get-ItemProperty {
+            [pscustomobject]@{ legalnoticecaption = $Caption; legalnoticetext = $Text }
+        }
+        Get-LogonNotice | Should -BeExactly $Expected
+    }
+}
+
 Describe 'Expand-ProctorTemplate' {
     It 'replaces every token' {
         $result = Expand-ProctorTemplate -Text 'a={{A}} b={{B}}' -Values @{ A = '1'; B = '2' }
