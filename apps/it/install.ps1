@@ -133,9 +133,10 @@ try {
     Set-EdgePolicy -HiveRoot $hive.Root -KioskUrl $proctor.KioskUrl
 
     if ($lockdownMode -eq 'RegistryLockdown') {
-        Write-Information 'Setting shell restrictions and kiosk autorun...'
+        Write-Information 'Setting shell restrictions and the kiosk shell...'
         Set-ExplorerRestriction -HiveRoot $hive.Root
-        Set-KioskAutorun -HiveRoot $hive.Root -CommandLine (Get-KioskCommandLine -Config $proctor)
+        Set-KioskShell -HiveRoot $hive.Root -CommandLine (Get-KioskCommandLine -Config $proctor)
+        Set-AccessibilityHotkey -HiveRoot $hive.Root -Enabled $false
     }
 }
 finally {
@@ -167,4 +168,4 @@ Write-Information 'Registering the kiosk server task...'
 Register-ServerTask -TaskName $proctor.ServerTaskName -ScriptPath "$($proctor.KioskDir)\server.ps1" -Port $proctor.Port
 
 Write-Information ''
-Write-Information 'Install complete'
+Write-Information 'Install complete. Restart the laptop to start the exam kiosk.'

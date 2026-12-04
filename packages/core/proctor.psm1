@@ -731,7 +731,8 @@ function Get-KioskCommandLine {
     [OutputType([string])]
     param([Parameter(Mandatory)]$Config)
 
-    '"{0}" --kiosk "{1}" --edge-kiosk-type=fullscreen --no-first-run' -f (Get-EdgeInstallPath), $Config.KioskUrl
+    'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}\shell.ps1" -EdgePath "{1}" -KioskUrl "{2}"' -f
+        $Config.KioskDir, (Get-EdgeInstallPath), $Config.KioskUrl
 }
 
 function ConvertTo-AssignedAccessXml {
@@ -976,12 +977,21 @@ function Set-EdgePolicy {
         # The page comes from the kiosk server; nothing should load file://.
         'AllowFileAccessFromFiles'     = 0
         'RestoreOnStartup'             = 4
+        'TranslateEnabled'             = 0
+        # A closed kiosk window must end the process, so the shell relaunches it.
+        'BackgroundModeEnabled'        = 0
+        'StartupBoostEnabled'          = 0
     }
     foreach ($policy in $policies.GetEnumerator()) {
         Set-ItemProperty -Path $edgeKey -Name $policy.Key -Value $policy.Value -Type DWord
     }
 
     Set-ItemProperty -Path $edgeKey -Name 'NewTabPageLocation' -Value $KioskUrl -Type String
+
+    # Kiosk mode leaves these active. Help opens a window over the exam that
+    # Ctrl+W does not close.
+    $shortcuts = @{ disabled = @('help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab', 'history', 'downloads', 'favorites') }
+    Set-ItemProperty -Path $edgeKey -Name 'ConfigureKeyboardShortcuts' -Value (ConvertTo-Json -InputObject $shortcuts -Compress) -Type String
 
     $clearListKey = "$edgeKey\ClearBrowsingDataOnExitList"
     if (-not (Test-Path $clearListKey)) {
@@ -1055,29 +1065,56 @@ function Remove-EdgePolicy {
     }
 }
 
-function Set-KioskAutorun {
+function Set-KioskShell {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)][string]$HiveRoot,
         [Parameter(Mandatory)][string]$CommandLine
     )
 
-    $runKey = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Run"
-    if ($PSCmdlet.ShouldProcess($runKey, 'set ProctorKiosk autorun')) {
-        if (-not (Test-Path $runKey)) {
-            New-Item -Path $runKey -Force | Out-Null
+    # The policy key, unlike Winlogon\Shell, is not writable by the student.
+    $key = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    if ($PSCmdlet.ShouldProcess($key, 'replace the shell')) {
+        if (-not (Test-Path $key)) {
+            New-Item -Path $key -Force | Out-Null
         }
-        Set-ItemProperty -Path $runKey -Name 'ProctorKiosk' -Value $CommandLine -Type String
+        Set-ItemProperty -Path $key -Name 'Shell' -Value $CommandLine -Type String
     }
 }
 
-function Remove-KioskAutorun {
+function Remove-KioskShell {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)][string]$HiveRoot)
 
-    $runKey = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Run"
-    if ((Test-Path $runKey) -and $PSCmdlet.ShouldProcess($runKey, 'remove ProctorKiosk autorun')) {
-        Remove-ItemProperty -Path $runKey -Name 'ProctorKiosk' -ErrorAction SilentlyContinue
+    $key = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    if ((Test-Path $key) -and $PSCmdlet.ShouldProcess($key, 'restore the shell')) {
+        Remove-ItemProperty -Path $key -Name 'Shell' -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-AccessibilityHotkey {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$HiveRoot,
+        [Parameter(Mandatory)][bool]$Enabled
+    )
+
+    # Windows' default flags, and the same flags without the hotkey bit (4).
+    $flags = @{
+        'StickyKeys'        = @('510', '506')
+        'Keyboard Response' = @('126', '122')
+        'ToggleKeys'        = @('62', '58')
+    }
+    $root = "$HiveRoot\Control Panel\Accessibility"
+    if ($PSCmdlet.ShouldProcess($root, "set accessibility hotkeys enabled: $Enabled")) {
+        foreach ($feature in $flags.GetEnumerator()) {
+            $key = "$root\$($feature.Key)"
+            if (-not (Test-Path $key)) {
+                New-Item -Path $key -Force | Out-Null
+            }
+            $value = if ($Enabled) { $feature.Value[0] } else { $feature.Value[1] }
+            Set-ItemProperty -Path $key -Name 'Flags' -Value $value -Type String
+        }
     }
 }
 
@@ -1385,7 +1422,7 @@ function Install-KioskFile {
     }
 
     # The server and its module carry no template tokens and are copied as-is.
-    foreach ($source in 'apps\laptop\src\server.ps1', 'packages\core\proctor.psm1') {
+    foreach ($source in 'apps\laptop\src\server.ps1', 'apps\laptop\src\shell.ps1', 'packages\core\proctor.psm1') {
         $name = Split-Path $source -Leaf
         $destination = Join-Path $Config.KioskDir $name
         if ($PSCmdlet.ShouldProcess($destination, 'write file')) {
@@ -1641,7 +1678,8 @@ function Remove-UserLockdown {
     try {
         Remove-EdgePolicy -HiveRoot $hive.Root
         Remove-ExplorerRestriction -HiveRoot $hive.Root
-        Remove-KioskAutorun -HiveRoot $hive.Root
+        Remove-KioskShell -HiveRoot $hive.Root
+        Set-AccessibilityHotkey -HiveRoot $hive.Root -Enabled $true
     }
     finally {
         Dismount-UserHive -Hive $hive
@@ -1804,8 +1842,9 @@ Export-ModuleMember -Function @(
     'Remove-EdgePolicy',
     'Set-ExplorerRestriction',
     'Remove-ExplorerRestriction',
-    'Set-KioskAutorun',
-    'Remove-KioskAutorun',
+    'Set-KioskShell',
+    'Remove-KioskShell',
+    'Set-AccessibilityHotkey',
     'Set-FirewallLockdown',
     'Remove-FirewallLockdown',
     'Set-ProctorDataAcl',

@@ -42,7 +42,7 @@ Test-ItemState 'student firewall rule' {
     if ($filter.LocalUser -notmatch [regex]::Escape($sid)) { throw 'The rule does not target the student account.' }
 }
 Test-ItemState 'kiosk files' {
-    foreach ($name in 'index.html', 'server.ps1', 'sync-exam.ps1', 'proctor.psm1') {
+    foreach ($name in 'index.html', 'server.ps1', 'shell.ps1', 'sync-exam.ps1', 'proctor.psm1') {
         if (-not (Test-Path -LiteralPath (Join-Path $settings.KioskDir $name) -PathType Leaf)) { throw "Missing $name." }
     }
 }
