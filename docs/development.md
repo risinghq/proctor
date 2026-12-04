@@ -8,6 +8,16 @@ mise run check
 defined in [mise.toml](../mise.toml). It needs `pwsh` on the PATH; the tasks
 install missing modules for the current user.
 
+## Windows PowerShell 5.1
+
+The laptops run Windows PowerShell 5.1; `mise run check` runs `pwsh`. CI runs
+lint, tests and the round trip under 5.1, so a change can pass locally and fail
+there. For example, 5.1 cannot call `Contains` on `$PSBoundParameters`.
+
+PSScriptAnalyzer expects `ShouldProcess` support on a function whose verb
+changes state, such as `New`, `Set` or `Remove`, and a byte order mark on a
+file with non-ASCII text.
+
 ## Unit tests
 
 [tests/Proctor.Tests.ps1](../tests/Proctor.Tests.ps1) is a Pester suite

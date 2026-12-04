@@ -11,9 +11,11 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```
 
 The first line lets that window run the downloaded scripts; Windows blocks
-them by default. Run the install on each laptop. Running it twice produces the
-same result. Restart the laptop afterwards: it signs in the student and opens
-the kiosk. The commands below run from the same window and folder.
+them by default (see
+[execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)).
+Run the install on each laptop. Running it twice produces the same result.
+Restart the laptop afterwards: it signs in the student and opens the kiosk. The
+commands below run from the same window and folder.
 
 `preflight.ps1`, `install.ps1`, `check.ps1`, `repair.ps1` and
 `uninstall.ps1` take the same config file and parameters.
@@ -37,7 +39,8 @@ fails.
 - An SMB share on the local network, with one read-only account for the
   laptops (for example `proctor-lectura`). The account must be
   authenticated: Windows 11 24H2 refuses guest and anonymous SMB
-  connections by default.
+  connections by default (see
+  [guest logons](https://learn.microsoft.com/en-us/windows-server/storage/file-server/enable-insecure-guest-logons-smb2-and-smb3)).
 - No "Interactive logon" message policy. Windows waits at the notice instead
   of signing the student in.
 - Administrator rights for the install.

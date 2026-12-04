@@ -5,10 +5,30 @@ PDF to its SMB share; the laptop shows it full screen during the scheduled
 window and nothing else. Students answer on paper. Uninstalling removes what
 the install added.
 
-<p align="center">
-  <a href="docs/exam-window.md"><img src="docs/images/student-open.png" alt="The student's screen: the exam with the time remaining" width="49%"></a>
-  <a href="docs/console.md"><img src="docs/images/console.png" alt="The room console: the published exam and the state of each laptop" width="49%"></a>
-</p>
+<table>
+  <tr>
+    <th width="50%">Before the exam</th>
+    <th width="50%">During the exam</th>
+  </tr>
+  <tr>
+    <td><a href="docs/exam-window.md"><img src="docs/images/student-waiting.png" alt="Waiting screen with a countdown to the start"></a></td>
+    <td><a href="docs/exam-window.md"><img src="docs/images/student-open.png" alt="The exam with the time remaining"></a></td>
+  </tr>
+  <tr>
+    <th>Five minutes left</th>
+    <th>Time is up</th>
+  </tr>
+  <tr>
+    <td><a href="docs/exam-window.md"><img src="docs/images/student-warning.png" alt="The exam with the five minute warning"></a></td>
+    <td><a href="docs/exam-window.md"><img src="docs/images/student-closed.png" alt="Screen saying the exam time has ended"></a></td>
+  </tr>
+  <tr>
+    <th colspan="2">Room console</th>
+  </tr>
+  <tr>
+    <td colspan="2"><a href="docs/console.md"><img src="docs/images/console.png" alt="The room console: the published exam and the state of each laptop"></a></td>
+  </tr>
+</table>
 
 ```powershell
 .\apps\it\install.ps1 -Config .\config.json
