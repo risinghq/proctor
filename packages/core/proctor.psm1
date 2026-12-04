@@ -1088,6 +1088,10 @@ function Set-EdgePolicy {
         # A closed kiosk window must end the process, so the shell relaunches it.
         'BackgroundModeEnabled'        = 0
         'StartupBoostEnabled'          = 0
+        # Edge ignores the shortcut list for these two. Shift+Esc still opens the
+        # browser task manager, so it must not be able to end the exam page.
+        'TaskManagerEndProcessEnabled' = 0
+        'WebCaptureEnabled'            = 0
     }
     foreach ($policy in $policies.GetEnumerator()) {
         Set-ItemProperty -Path $edgeKey -Name $policy.Key -Value $policy.Value -Type DWord
@@ -1095,9 +1099,20 @@ function Set-EdgePolicy {
 
     Set-ItemProperty -Path $edgeKey -Name 'NewTabPageLocation' -Value $KioskUrl -Type String
 
-    # Kiosk mode leaves these active. Help opens a window over the exam that
-    # Ctrl+W does not close.
-    $shortcuts = @{ disabled = @('help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab', 'history', 'downloads', 'favorites') }
+    # Kiosk mode leaves these active, and each opens something over the exam or
+    # in place of it: the help window ignores Ctrl+W, and the F12 prompt links to
+    # a denied settings page.
+    $shortcuts = @{ disabled = @(
+            'help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab'
+            'history', 'downloads', 'favorites', 'favorite_this_tab', 'favorite_all_tabs'
+            'show_favorites_bar_toggle', 'focus_favorites', 'dev_tools', 'dev_tools_console'
+            'dev_tools_elements', 'dev_tools_toggle', 'view_source'
+            'clear_browsing_data', 'settings_and_more_menu', 'focus_settings_and_more'
+            'focus_address_bar', 'focus_search', 'sidebar_search_selected_text', 'profile'
+            'duplicate_tab', 'reopen_tab', 'print', 'system_print', 'save_page'
+            'web_select', 'read_aloud_toggle', 'immersive_reader_toggle', 'caret_browsing_toggle'
+            'vertical_tabs_toggle', 'new_application_guard_window'
+        ) }
     Set-ItemProperty -Path $edgeKey -Name 'ConfigureKeyboardShortcuts' -Value (ConvertTo-Json -InputObject $shortcuts -Compress) -Type String
 
     $clearListKey = "$edgeKey\ClearBrowsingDataOnExitList"
