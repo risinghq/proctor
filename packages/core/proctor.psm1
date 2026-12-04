@@ -410,7 +410,7 @@ function Read-ConsoleHeartbeat {
         Phase        = [string]$spec.phase
         PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
         PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
-        SyncStatus = if ($spec.syncStatus -in @('ok', 'running', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
+        SyncStatus = if ($spec.syncStatus -in @('ok', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
@@ -593,6 +593,36 @@ function Get-ConsoleDeviceRow {
         }
     }
     return @($rows)
+}
+
+function Set-SyncStatus {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$DataDir,
+        [Parameter(Mandatory)][ValidateSet('ok', 'error')][string]$Status
+    )
+
+    $path = Join-Path $DataDir 'sync.status'
+    if ($PSCmdlet.ShouldProcess($path, "Record sync result $Status")) {
+        Set-Content -LiteralPath $path -Value $Status -NoNewline -Encoding ASCII
+    }
+}
+
+function Get-SyncStatus {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$DataDir)
+
+    # The sync runs every minute and records only finished runs, so an old file
+    # means the sync hangs or no longer runs. Asking Task Scheduler instead can
+    # block the caller forever.
+    $file = Get-Item -LiteralPath (Join-Path $DataDir 'sync.status') -ErrorAction SilentlyContinue
+    if (-not $file -or $file.LastWriteTime -lt (Get-Date).AddMinutes(-5)) {
+        return 'unknown'
+    }
+    $status = "$(Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue)".Trim()
+    if ($status -in @('ok', 'error')) { return $status }
+    return 'unknown'
 }
 
 function Resolve-ExamVersion {
@@ -1750,6 +1780,8 @@ Export-ModuleMember -Function @(
     'Test-ConsoleAuthorization',
     'Get-ConsoleFlag',
     'Get-ConsoleDeviceRow',
+    'Set-SyncStatus',
+    'Get-SyncStatus',
     'Resolve-ExamVersion',
     'Get-ExamVersionsToPrune',
     'Test-ExamVersionChanged',

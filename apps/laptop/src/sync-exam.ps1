@@ -140,8 +140,10 @@ try {
     } else {
         Write-SyncLog "INFO" "exam files unchanged"
     }
+    Set-SyncStatus -DataDir $dataPath -Status 'ok'
 } catch {
     try {
+        Set-SyncStatus -DataDir $dataPath -Status 'error'
         Write-SyncLog "ERROR" "Sync failed: $($_.Exception.Message)"
     } catch {
         Write-Error $_
