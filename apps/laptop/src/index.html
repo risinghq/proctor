@@ -44,6 +44,25 @@
             display: none;
             z-index: 2;
         }
+        .timer.soon { background: #8a4b00; font-size: 1.6rem; }
+        .timer.urgent { background: #a30000; font-size: 2rem; }
+        .notice {
+            position: absolute;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: max-content;
+            max-width: 80vw;
+            background: #a30000;
+            color: #fff;
+            padding: 16px 28px;
+            border-radius: 6px;
+            font-weight: 600;
+            font-size: 1.3rem;
+            text-align: center;
+            display: none;
+            z-index: 3;
+        }
         .screen {
             display: none;
             flex-direction: column;
@@ -106,6 +125,7 @@
         <p id="scheduleError"></p>
     </div>
     <iframe id="pdf"></iframe>
+    <div class="notice" id="notice" role="alert"></div>
 
     <script>
         const LANG = '{{Language}}';
@@ -116,7 +136,10 @@
                 opensIn: 'El examen comienza en',
                 timeLeft: 'Tiempo restante',
                 timeUp: 'El tiempo del examen ha terminado',
-                scheduleError: 'Error en el horario del examen. Avise al docente.'
+                scheduleError: 'Error en el horario del examen. Avise al docente.',
+                lost: 'Esta computadora perdió la conexión con el examen. Avise al docente.',
+                fiveMinutes: 'Quedan menos de 5 minutos',
+                oneMinute: 'Queda menos de 1 minuto'
             },
             en: {
                 instructions: 'Please wait for the teacher\'s instructions to begin the exam',
@@ -124,26 +147,43 @@
                 opensIn: 'The exam starts in',
                 timeLeft: 'Time remaining',
                 timeUp: 'The exam time has ended',
-                scheduleError: 'There is an error in the exam schedule. Please notify the proctor.'
+                scheduleError: 'There is an error in the exam schedule. Please notify the proctor.',
+                lost: 'This computer lost its connection to the exam. Please notify the proctor.',
+                fiveMinutes: 'Less than 5 minutes left',
+                oneMinute: 'Less than 1 minute left'
             }
         };
         const strings = MESSAGES[LANG] || MESSAGES.es;
+
+        const POLL_MS = 3000;
+        const LOST_AFTER_MS = 10000;
+        const WARNING_MS = 15000;
+        const WARNINGS = [
+            { seconds: 60, style: 'urgent', message: strings.oneMinute },
+            { seconds: 300, style: 'soon', message: strings.fiveMinutes }
+        ];
 
         const iframe = document.getElementById('pdf');
         const waiting = document.getElementById('waiting');
         const closed = document.getElementById('closed');
         const errorScreen = document.getElementById('error');
         const timer = document.getElementById('timer');
+        const notice = document.getElementById('notice');
         const opensIn = document.getElementById('opensIn');
         const loader = document.getElementById('loader');
         const instructions = document.getElementById('instructions');
         const status = document.getElementById('status');
 
+        // opensAt and closesAt are on the performance.now() timeline, so the
+        // page keeps counting, and closes the exam, without the server.
         let phase = 'none';
-        let secondsUntilOpen = null;
-        let secondsLeft = null;
+        let opensAt = null;
+        let closesAt = null;
         let pdfVersion = null;
         let loadedVersion = null;
+        let answeredAt = performance.now();
+        let warning = null;
+        let warningUntil = 0;
 
         document.getElementById('timeUp').textContent = strings.timeUp;
         document.getElementById('scheduleError').textContent = strings.scheduleError;
@@ -165,19 +205,28 @@
             });
         }
 
+        function deadline(seconds) {
+            return seconds === null ? null : performance.now() + seconds * 1000;
+        }
+
+        function secondsTo(instant) {
+            return instant === null ? null : Math.max(0, Math.ceil((instant - performance.now()) / 1000));
+        }
+
         function render() {
-            const showPdf = (phase === 'open' || phase === 'none') && pdfVersion !== null;
-            const showWaiting = phase === 'waiting' || (phase === 'none' && pdfVersion === null);
-            const scheduled = phase === 'waiting' && secondsUntilOpen !== null;
+            const left = secondsTo(closesAt);
+            const shown = phase === 'open' && left === 0 ? 'closed' : phase;
+            const showPdf = (shown === 'open' || shown === 'none') && pdfVersion !== null;
+            const showWaiting = shown === 'waiting' || (shown === 'none' && pdfVersion === null);
+            const scheduled = shown === 'waiting' && opensAt !== null;
 
             waiting.style.display = showWaiting ? 'flex' : 'none';
-            closed.style.display = phase === 'closed' ? 'flex' : 'none';
-            errorScreen.style.display = phase === 'error' ? 'flex' : 'none';
-            timer.style.display = phase === 'open' ? 'block' : 'none';
+            closed.style.display = shown === 'closed' ? 'flex' : 'none';
+            errorScreen.style.display = shown === 'error' ? 'flex' : 'none';
 
             instructions.textContent = scheduled ? strings.opensIn : strings.instructions;
             opensIn.style.display = scheduled ? 'block' : 'none';
-            opensIn.textContent = scheduled ? formatClock(secondsUntilOpen) : '';
+            opensIn.textContent = scheduled ? formatClock(secondsTo(opensAt)) : '';
             loader.style.display = scheduled ? 'none' : 'block';
             status.textContent = scheduled ? '' : strings.waiting;
 
@@ -195,44 +244,61 @@
                 }
             }
 
-            if (phase === 'open' && secondsLeft !== null) {
-                timer.textContent = strings.timeLeft + ' ' + formatClock(secondsLeft);
-            }
+            renderTimer(shown === 'open' ? left : null);
+            renderNotice();
         }
 
-        function tick() {
-            if (phase === 'waiting' && secondsUntilOpen !== null && secondsUntilOpen > 0) {
-                secondsUntilOpen--;
-                opensIn.textContent = formatClock(secondsUntilOpen);
+        function renderTimer(left) {
+            const level = left === null ? null : WARNINGS.find(function(w) { return left <= w.seconds; }) || null;
+            if (level !== warning) {
+                warning = level;
+                warningUntil = level ? performance.now() + WARNING_MS : 0;
             }
-            if (phase === 'open' && secondsLeft !== null && secondsLeft > 0) {
-                secondsLeft--;
-                timer.textContent = strings.timeLeft + ' ' + formatClock(secondsLeft);
+            timer.style.display = left === null ? 'none' : 'block';
+            timer.className = level ? 'timer ' + level.style : 'timer';
+            timer.textContent = left === null ? '' : strings.timeLeft + ' ' + formatClock(left);
+        }
+
+        function renderNotice() {
+            let message = '';
+            if (performance.now() - answeredAt > LOST_AFTER_MS) {
+                message = strings.lost;
+            } else if (performance.now() < warningUntil) {
+                message = warning.message;
             }
+            notice.style.display = message ? 'block' : 'none';
+            if (notice.textContent !== message) notice.textContent = message;
+        }
+
+        function apply(state) {
+            answeredAt = performance.now();
+            phase = state.phase;
+            opensAt = deadline(state.secondsUntilOpen);
+            closesAt = deadline(state.secondsLeft);
+            pdfVersion = state.pdfVersion;
+            if (state.title) setTitle(state.title);
+            render();
         }
 
         function poll() {
-            fetch('/state', { cache: 'no-store' })
+            const abort = new AbortController();
+            const timeout = setTimeout(function() { abort.abort(); }, POLL_MS);
+            fetch('/state', { cache: 'no-store', signal: abort.signal })
                 .then(function(response) {
-                    if (!response.ok) return null;
+                    if (!response.ok) throw new Error(response.status);
                     return response.json();
                 })
-                .then(function(state) {
-                    if (!state) return;
-                    phase = state.phase;
-                    secondsUntilOpen = state.secondsUntilOpen;
-                    secondsLeft = state.secondsLeft;
-                    pdfVersion = state.pdfVersion;
-                    if (state.title) setTitle(state.title);
-                    render();
-                })
-                .catch(function() {});
+                .then(apply)
+                .catch(function() {})
+                .finally(function() {
+                    clearTimeout(timeout);
+                    setTimeout(poll, POLL_MS);
+                });
         }
 
         render();
         poll();
-        setInterval(poll, 3000);
-        setInterval(tick, 1000);
+        setInterval(render, 500);
     </script>
 </body>
 </html>
