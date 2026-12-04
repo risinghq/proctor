@@ -21,7 +21,7 @@ English.
   .\apps\room\create-tokens.ps1 -OutputPath .\device-tokens.json -DeviceNumber '01','02'
   ```
 - The laptops installed with `consoleUrl`, `consoleFingerprint` and their own
-  `consoleToken` from that file. See [Install](install.md).
+  secret from that file. See [Install](install.md#many-laptops).
 
 ## Certificate
 

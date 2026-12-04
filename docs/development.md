@@ -13,7 +13,8 @@ install missing modules for the current user.
 [tests/Proctor.Tests.ps1](../tests/Proctor.Tests.ps1) is a Pester suite
 against the pure logic in [proctor.psm1](../packages/core/proctor.psm1): config parsing,
 the exam-state machine, the version-folder helpers and the URL ACL
-decisions.
+decisions. [tests/KioskServer.Tests.ps1](../tests/KioskServer.Tests.ps1)
+starts the kiosk server and asks it over HTTP.
 
 [tests/KioskPage.Tests.ps1](../tests/KioskPage.Tests.ps1) and
 [tests/ConsolePage.Tests.ps1](../tests/ConsolePage.Tests.ps1) load the student
