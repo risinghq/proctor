@@ -1,11 +1,11 @@
 BeforeDiscovery {
-    . (Join-Path $PSScriptRoot 'Browser.ps1')
+    . (Join-Path $PSScriptRoot '..\tools\browser.ps1')
     $script:browserPath = Find-Browser
 }
 
 Describe 'kiosk page in a browser' -Skip:(-not $script:browserPath) -ForEach @{ Browser = $script:browserPath } {
     BeforeAll {
-        . (Join-Path $PSScriptRoot 'Browser.ps1')
+        . (Join-Path $PSScriptRoot '..\tools\browser.ps1')
         Import-Module (Join-Path $PSScriptRoot '..\packages\core\proctor.psm1') -Force
         $config = [pscustomobject]@{
             ExamTitle   = 'Midterm'
