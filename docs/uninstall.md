@@ -14,7 +14,7 @@ install.
 - The loopback URL reservation — only when Proctor created it, recorded in
   `install.json` (see [Architecture](architecture.md)).
 - The firewall block rule.
-- The Edge policies and registry restrictions.
+- The Edge policies, registry restrictions and kiosk shell.
 - Assigned Access and auto-logon.
 - `C:\Kiosk` and `C:\ProgramData\proctor`, including the share credential
   and cached exam versions.

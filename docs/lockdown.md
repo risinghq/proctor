@@ -7,16 +7,24 @@ Everything else is locked.
 
 - **Pro, Education, Enterprise** — Assigned Access runs the account as a
   single-app kiosk: Edge opens the kiosk URL full screen at sign-in.
-- **Home, Server** — no Assigned Access, so registry restrictions apply:
-  no Run dialog, no command prompt, no Task Manager. Edge starts in kiosk
-  mode at logon.
+- **Home, Server** — no Assigned Access, so
+  [shell.ps1](../apps/laptop/src/shell.ps1) replaces Explorer as the student's
+  shell. There is no taskbar, Start menu or desktop. The script opens Edge in
+  kiosk mode once the kiosk server answers, and opens it again if it closes.
+  Registry restrictions disable the Run dialog, the command prompt and Task
+  Manager, and the hotkeys that open the Sticky Keys, Filter Keys and Toggle
+  Keys prompts.
 
-Edge policies disable downloads, printing, the context menu and sign-in,
-and block `file://` pages.
+Edge policies disable downloads, printing, the context menu, sign-in,
+translation and background running, and block `file://` pages. They also
+disable the shortcuts for help, feedback, new windows and tabs, opening files,
+history, downloads and favorites.
 
 ## The account
 
-The student account signs in automatically at boot and has no password.
+The student account signs in automatically at boot. It has no password. The
+password never expires and the student cannot set one: Windows stops auto-logon
+in both cases.
 It cannot reach the internet: a firewall rule blocks all its outbound
 traffic. Loopback is never filtered, so the page still reaches the kiosk
 server on 127.0.0.1. The account cannot change the clock, read

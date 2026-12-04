@@ -22,6 +22,9 @@ that touches the system.
   version, holding `Exam.pdf` and `exam.json`.
 - `C:\ProgramData\proctor\exam\current.txt` — points to the current
   version folder; swapped atomically after a version is complete.
+- `C:\ProgramData\proctor\sync.status` — `ok` or `error`, written by the
+  sync when a run finishes. The heartbeat reports it, and reports `unknown`
+  once it is five minutes old.
 
 ## Share publication
 
@@ -75,5 +78,5 @@ publication status as unknown.
 seconds and renders the phase — waiting countdown, the PDF with time
 left, or the closed screen. Edge opens it full screen from the kiosk
 configuration [src/assigned-access.ps1](../apps/laptop/src/assigned-access.ps1)
-produces on Pro, Education and Enterprise, or as a kiosk-mode shortcut on
-Home and Server.
+produces on Pro, Education and Enterprise. On Home and Server
+[shell.ps1](../apps/laptop/src/shell.ps1) opens it in place of Explorer.
