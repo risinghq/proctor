@@ -247,6 +247,7 @@ $account = Get-LocalUser -Name $userName -ErrorAction SilentlyContinue
 Assert-True ($null -ne $account) "account $userName exists"
 $sid = $account.SID.Value
 Assert-True ($null -eq $account.PasswordExpires) 'student password never expires'
+Assert-True (@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $sid }).Count -eq 1) 'student is a user, so the sign-in screen lists the account'
 
 $profileEntry = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
 Assert-True ($null -ne $profileEntry) 'profile exists without a logon'
