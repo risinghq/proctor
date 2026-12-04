@@ -50,8 +50,10 @@ $script:lastBadJson = $null
 # When install wrote console.json the server heartbeats to the proctor's
 # console every 5 s on its own runspace, so a slow or dead console can never
 # block a page request. The shared table carries the last computed clock
-# offset back and the current phase and PDF version forward.
-$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null })
+# offset back and the current phase and PDF version forward. PageSeenAt starts
+# at launch, so a page that never loads reads as silent too.
+$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null
+        PageSeenAt = [datetimeoffset]::UtcNow })
 $heartbeat = $null
 $heartbeatRunspace = $null
 $consolePath = Join-Path $DataDir 'console.json'
@@ -107,6 +109,7 @@ if (Test-Path $consolePath) {
                         publicationId = $beat.Shared.PublicationId
                         lockdownMode = $beat.Lockdown
                         syncStatus   = Get-SyncStatus -DataDir $beat.DataDir
+                        pageSilentSeconds = [int]([datetimeoffset]::UtcNow - $beat.Shared.PageSeenAt).TotalSeconds
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
                     $answer = Invoke-ConsoleRequest -Method POST -Uri $beat.Url -Body $body `
@@ -139,6 +142,8 @@ function Get-KioskState {
     # pointer can never mix a new PDF with an old schedule.
     param([string]$VersionDir)
 
+    # Only the page's routes read the state, so each read proves the page is alive.
+    $script:beat.PageSeenAt = [datetimeoffset]::UtcNow
     $raw = $null
     $examJsonPath = if ($VersionDir) { Join-Path $VersionDir 'exam.json' } else { $null }
     if ($examJsonPath -and (Test-Path $examJsonPath)) {

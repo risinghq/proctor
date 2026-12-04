@@ -412,6 +412,10 @@ function Read-ConsoleHeartbeat {
         PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
         SyncStatus = if ($spec.syncStatus -in @('ok', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
+        # Absent from laptops installed before the field existed.
+        PageSilentSeconds = if ($spec.pageSilentSeconds -is [int] -or $spec.pageSilentSeconds -is [long]) {
+            [long]$spec.pageSilentSeconds
+        } else { $null }
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
 }
@@ -533,6 +537,9 @@ function Get-ConsoleFlag {
     if (($Now - $Entry.LastSeen).TotalSeconds -ge 15) {
         $flags += 'offline'
     }
+    elseif ($Entry.PageSilentSeconds -ge 15) {
+        $flags += 'page-silent'
+    }
     if ($Entry.RebootedAt -and ($Now - $Entry.RebootedAt).TotalSeconds -lt 300) {
         $flags += 'rebooted'
     }
@@ -593,6 +600,38 @@ function Get-ConsoleDeviceRow {
         }
     }
     return @($rows)
+}
+
+function Add-ConsoleFlagSince {
+    # Gives each row a flagSince map. Seen carries the first time a flag was
+    # observed between calls, and forgets a flag once it clears, so a flag that
+    # returns starts a new time. An offline laptop dates from its last signal.
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Rows,
+        [Parameter(Mandatory)]
+        [hashtable]$Seen,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$Now
+    )
+
+    $active = @{}
+    foreach ($row in $Rows) {
+        $since = @{}
+        foreach ($flag in $row.flags) {
+            $key = "$($row.device)/$flag"
+            if (-not $Seen.ContainsKey($key)) { $Seen[$key] = $Now.ToUniversalTime().ToString('o') }
+            $active[$key] = $true
+            $since[$flag] = if ($flag -eq 'offline' -and $row.lastSeen) { $row.lastSeen } else { $Seen[$key] }
+        }
+        $row | Add-Member -NotePropertyName flagSince -NotePropertyValue $since -Force
+    }
+    foreach ($key in @($Seen.Keys)) {
+        if (-not $active.ContainsKey($key)) { $Seen.Remove($key) }
+    }
 }
 
 function Set-SyncStatus {
@@ -1818,6 +1857,7 @@ Export-ModuleMember -Function @(
     'Test-ConsoleAuthorization',
     'Get-ConsoleFlag',
     'Get-ConsoleDeviceRow',
+    'Add-ConsoleFlagSince',
     'Set-SyncStatus',
     'Get-SyncStatus',
     'Resolve-ExamVersion',

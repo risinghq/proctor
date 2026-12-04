@@ -46,6 +46,71 @@ function Send-ConsoleResponse {
     $response.OutputStream.Close()
 }
 
+function Test-ConsoleLocal {
+    param([Parameter(Mandatory)][System.Net.HttpListenerContext]$Context)
+    return $Context.Request.IsLocal -and $Context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
+}
+
+function Test-ConsoleAction {
+    # A change to the share needs the console's own page: a local request from
+    # the same origin that carries this run's session key.
+    param([Parameter(Mandatory)][System.Net.HttpListenerContext]$Context)
+    return (Test-ConsoleLocal -Context $Context) -and
+        $Context.Request.Headers['Origin'] -ceq $Context.Request.Url.GetLeftPart([System.UriPartial]::Authority) -and
+        $Context.Request.Headers['X-Proctor-Session'] -ceq $sessionKey
+}
+
+function Send-ConsoleText {
+    param(
+        [Parameter(Mandatory)][System.Net.HttpListenerContext]$Context,
+        [Parameter(Mandatory)][int]$StatusCode,
+        [Parameter(Mandatory)][string]$Text,
+        [string]$ContentType = 'text/plain; charset=utf-8'
+    )
+    Send-ConsoleResponse -Context $Context -StatusCode $StatusCode `
+        -Bytes ([Text.Encoding]::UTF8.GetBytes($Text)) -ContentType $ContentType
+}
+
+function Sync-ExpectedVersion {
+    # Reads what the share now publishes. A failure keeps the last answer and
+    # marks it unknown.
+    try {
+        $script:expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
+        $script:publicationUnknown = $false
+    }
+    catch {
+        $script:publicationUnknown = $true
+        throw
+    }
+}
+
+function Get-RoomRow {
+    # Every registered device with its flags. Runs on each heartbeat as well as
+    # for the page, so a flag keeps its start time while no page is open.
+    $now = [datetimeoffset]::UtcNow
+    $rows = @(Get-ConsoleDeviceRow -Devices $devices -Now $now)
+    foreach ($device in $deviceTokens.Keys) {
+        if (-not $devices.ContainsKey($device)) {
+            $rows += [pscustomobject]@{ device = $device; lastSeen = $null; phase = $null
+                pdfVersion = $null; publicationId = $null; lockdownMode = $null; machineId = $null; clockOffset = 0
+                flags = @('offline') }
+        }
+    }
+    foreach ($row in $rows) {
+        $expected = $expectedVersions[$row.device]
+        if ($publicationUnknown) { $row.flags = @($row.flags) + 'publication-unknown' }
+        if ($expected) {
+            $row.flags = @($row.flags | Where-Object { $_ -ne 'wrong-version' })
+            if ($row.publicationId -ne $expected) {
+                $row.flags = @($row.flags) + 'publication-pending'
+            }
+        }
+        if ($row.phase -eq 'error') { $row.flags = @($row.flags) + 'schedule-error' }
+    }
+    Add-ConsoleFlagSince -Rows $rows -Seen $flagSeen -Now $now
+    return $rows | Sort-Object device
+}
+
 $sessionKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 $page = Get-ConsolePage -Language $Language -SessionKey $sessionKey
 
@@ -73,9 +138,10 @@ $sessionRuleName = "$ruleName-$PID"
 $devices = @{}
 $expectedVersions = @{}
 $publicationUnknown = $false
+$flagSeen = @{}
 if ($SharePath) {
-    try { $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys) }
-    catch { $publicationUnknown = $true; Write-Warning $_.Exception.Message }
+    try { Sync-ExpectedVersion }
+    catch { Write-Warning $_.Exception.Message }
 }
 $listener = $null
 $listenerStarted = $false
@@ -181,43 +247,50 @@ try {
                 $entry.PublicationId = $beat.PublicationId
                 $entry.SyncStatus = $beat.SyncStatus
                 $entry.LockdownMode = $beat.LockdownMode
+                $entry.PageSilentSeconds = $beat.PageSilentSeconds
                 $entry.LastSeen = $now
                 $entry.ClockOffset = $now - $beat.SentAt
                 $entry.RecentMachineIds[$beat.MachineId] = $now
+                $null = Get-RoomRow
                 $serverTime = $now.AddSeconds($ClockSkewSeconds)
                 $reply = @{ serverTime = $serverTime.ToString('o') } | ConvertTo-Json -Compress
                 Send-ConsoleResponse -Context $context -StatusCode 200 `
                     -Bytes ([System.Text.Encoding]::UTF8.GetBytes($reply)) `
                     -ContentType 'application/json; charset=utf-8'
             }
+            elseif ($method -eq 'POST' -and $path -in @('/recover', '/publish', '/reschedule') -and
+                -not (Test-ConsoleAction -Context $context)) {
+                Send-ConsoleResponse -Context $context -StatusCode 403
+            }
             elseif ($method -eq 'POST' -and $path -eq '/recover') {
-                $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
-                $origin = $context.Request.Headers['Origin']
-                $expectedOrigin = $context.Request.Url.GetLeftPart([System.UriPartial]::Authority)
-                if (-not $context.Request.IsLocal -or -not $localHost -or
-                    $origin -cne $expectedOrigin -or $context.Request.Headers['X-Proctor-Session'] -cne $sessionKey) {
-                    Send-ConsoleResponse -Context $context -StatusCode 403
+                try {
+                    Sync-ExpectedVersion
+                    Send-ConsoleText -Context $context -StatusCode 200 -Text 'Share checked.'
+                }
+                catch { Send-ConsoleText -Context $context -StatusCode 400 -Text $_.Exception.Message }
+            }
+            elseif ($method -eq 'POST' -and $path -eq '/reschedule') {
+                if (-not $SharePath -or $context.Request.ContentLength64 -lt 1 -or
+                    $context.Request.ContentLength64 -gt 1024) {
+                    Send-ConsoleText -Context $context -StatusCode 400 -Text 'Set -SharePath and name a publication.'
                     continue
                 }
                 try {
-                    $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
-                    $publicationUnknown = $false
-                    Send-ConsoleResponse -Context $context -StatusCode 200 -Bytes ([Text.Encoding]::UTF8.GetBytes('Share checked.'))
+                    $reader = New-Object IO.StreamReader -ArgumentList $context.Request.InputStream, $context.Request.ContentEncoding
+                    try { $request = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+                    # The laptops run on this clock, so "now" is read from it too.
+                    $result = Publish-RoomSchedule -SharePath $SharePath -Devices @($deviceTokens.Keys) -Id $request.id `
+                        -Action $request.action -Now ([datetimeoffset]::Now.AddSeconds($ClockSkewSeconds))
+                    Sync-ExpectedVersion
+                    Send-ConsoleText -Context $context -StatusCode 200 -Text ($result -join "`n")
                 }
                 catch {
-                    $publicationUnknown = $true
-                    Send-ConsoleResponse -Context $context -StatusCode 400 -Bytes ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))
+                    $failure = $_.Exception.Message
+                    try { Sync-ExpectedVersion } catch { Write-Warning $_.Exception.Message }
+                    Send-ConsoleText -Context $context -StatusCode 400 -Text $failure
                 }
             }
             elseif ($method -eq 'POST' -and $path -eq '/publish') {
-                $localHost = $context.Request.Url.Host -in @('localhost', '127.0.0.1', '::1')
-                $origin = $context.Request.Headers['Origin']
-                $expectedOrigin = $context.Request.Url.GetLeftPart([System.UriPartial]::Authority)
-                if (-not $context.Request.IsLocal -or -not $localHost -or
-                    $origin -cne $expectedOrigin -or $context.Request.Headers['X-Proctor-Session'] -cne $sessionKey) {
-                    Send-ConsoleResponse -Context $context -StatusCode 403
-                    continue
-                }
                 if (-not $SharePath -or $context.Request.ContentLength64 -lt 1 -or
                     $context.Request.ContentLength64 -gt 30000000) {
                     Send-ConsoleResponse -Context $context -StatusCode 400 `
@@ -239,54 +312,43 @@ try {
                         -DeviceFolder $publication.folders -Title $publication.title `
                         -OpensAt ([datetimeoffset]::Parse($publication.opensAt)) `
                         -ClosesAt ([datetimeoffset]::Parse($publication.closesAt))
-                    $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
-                    $publicationUnknown = $false
-                    Send-ConsoleResponse -Context $context -StatusCode 200 `
-                        -Bytes ([Text.Encoding]::UTF8.GetBytes(($result -join "`n")))
+                    Sync-ExpectedVersion
+                    Send-ConsoleText -Context $context -StatusCode 200 -Text ($result -join "`n")
                 }
                 catch {
                     $failure = $_.Exception.Message
-                    try {
-                        $expectedVersions = Get-RoomPublication -SharePath $SharePath -Devices @($deviceTokens.Keys)
-                        $publicationUnknown = $false
-                    } catch { $publicationUnknown = $true }
-                    Send-ConsoleResponse -Context $context -StatusCode 400 `
-                        -Bytes ([Text.Encoding]::UTF8.GetBytes($failure))
+                    try { Sync-ExpectedVersion } catch { Write-Warning $_.Exception.Message }
+                    Send-ConsoleText -Context $context -StatusCode 400 -Text $failure
                 }
                 finally { Remove-Item -LiteralPath $temporaryPdf -Force -ErrorAction SilentlyContinue }
             }
+            elseif ($method -eq 'GET' -and $path -in @('/devices', '/publication') -and
+                -not (Test-ConsoleLocal -Context $context)) {
+                Send-ConsoleResponse -Context $context -StatusCode 403
+            }
             elseif ($method -eq 'GET' -and $path -eq '/devices') {
-                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
-                    Send-ConsoleResponse -Context $context -StatusCode 403
-                    continue
-                }
-                $rows = @(Get-ConsoleDeviceRow -Devices $devices -Now ([datetimeoffset]::UtcNow))
-                foreach ($device in $deviceTokens.Keys) {
-                    if (-not $devices.ContainsKey($device)) {
-                        $rows += [pscustomobject]@{ device = $device; lastSeen = $null; phase = $null
-                            pdfVersion = $null; publicationId = $null; lockdownMode = $null; machineId = $null; clockOffset = 0
-                            flags = @('offline') }
-                    }
-                }
-                foreach ($row in $rows) {
-                    $expected = $expectedVersions[$row.device]
-                    if ($publicationUnknown) { $row.flags = @($row.flags) + 'publication-unknown' }
-                    if ($expected) {
-                        $row.flags = @($row.flags | Where-Object { $_ -ne 'wrong-version' })
-                        if ($row.publicationId -ne $expected) {
-                            $row.flags = @($row.flags) + 'publication-pending'
-                        }
-                    }
-                    if ($row.phase -eq 'error') { $row.flags = @($row.flags) + 'schedule-error' }
-                }
-                $json = ConvertTo-Json -InputObject @($rows) -Compress
+                $json = ConvertTo-Json -InputObject @(Get-RoomRow) -Depth 4 -Compress
                 if (-not $json) { $json = '[]' }
-                Send-ConsoleResponse -Context $context -StatusCode 200 `
-                    -Bytes ([System.Text.Encoding]::UTF8.GetBytes($json)) `
-                    -ContentType 'application/json; charset=utf-8'
+                Send-ConsoleText -Context $context -StatusCode 200 -Text $json -ContentType 'application/json; charset=utf-8'
+            }
+            elseif ($method -eq 'GET' -and $path -eq '/publication') {
+                try {
+                    $exams = @()
+                    $folders = @()
+                    if ($SharePath) {
+                        Sync-ExpectedVersion
+                        $exams = @(Get-RoomExam -SharePath $SharePath -Publications $expectedVersions)
+                        # The list only fills the form, so a doubled folder must not hide the exams.
+                        try { $folders = @((Get-RoomFolder -SharePath $SharePath -Devices @($deviceTokens.Keys)).Values | Sort-Object) }
+                        catch { Write-Warning $_.Exception.Message }
+                    }
+                    $json = ConvertTo-Json -InputObject @{ exams = $exams; folders = $folders } -Depth 4 -Compress
+                    Send-ConsoleText -Context $context -StatusCode 200 -Text $json -ContentType 'application/json; charset=utf-8'
+                }
+                catch { Send-ConsoleText -Context $context -StatusCode 400 -Text $_.Exception.Message }
             }
             elseif ($method -eq 'GET' -and $page.ContainsKey($path)) {
-                if (-not $context.Request.IsLocal -or $context.Request.Url.Host -notin @('localhost', '127.0.0.1', '::1')) {
+                if (-not (Test-ConsoleLocal -Context $context)) {
                     Send-ConsoleResponse -Context $context -StatusCode 403
                     continue
                 }

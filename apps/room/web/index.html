@@ -9,20 +9,28 @@
 </head>
 <body>
     <h1 data-text="heading"></h1>
-    <form id="publish">
-        <label><span data-text="pdf"></span> <input id="pdf" type="file" accept="application/pdf" required></label>
-        <label><span data-text="title"></span> <input id="title" required></label>
-        <label><span data-text="opens"></span> <input id="opens" type="datetime-local" step="1" required></label>
-        <label><span data-text="closes"></span> <input id="closes" type="datetime-local" step="1" required></label>
-        <label><span data-text="folders"></span> <input id="folders" required></label>
-        <button type="submit" data-text="publish"></button>
-        <button type="button" id="start-now" data-text="startNow"></button>
-        <button type="button" id="close-now" data-text="closeNow"></button>
-        <p id="publish-result" role="status"></p>
-    </form>
-    <button id="recover" type="button" data-text="recheck"></button>
-    <p id="recovery-result" role="status"></p>
-    <table>
+    <p id="stale" role="alert" hidden></p>
+    <section>
+        <h2 data-text="current"></h2>
+        <ul id="exams"></ul>
+        <p id="exams-note"></p>
+        <p id="exams-result" role="status"></p>
+        <button id="recover" type="button" data-text="recheck"></button>
+        <p id="recovery-result" role="status"></p>
+    </section>
+    <section>
+        <h2 data-text="newExam"></h2>
+        <form id="publish">
+            <label><span data-text="pdf"></span> <input id="pdf" type="file" accept="application/pdf" required></label>
+            <label><span data-text="title"></span> <input id="title" required></label>
+            <label><span data-text="opens"></span> <input id="opens" type="datetime-local" step="1" required></label>
+            <label><span data-text="closes"></span> <input id="closes" type="datetime-local" step="1" required></label>
+            <label><span data-text="folders"></span> <input id="folders" size="40" required></label>
+            <button type="submit" data-text="publish"></button>
+            <p id="publish-result" role="status"></p>
+        </form>
+    </section>
+    <table id="devices">
         <thead>
             <tr>
                 <th data-text="device"></th>
