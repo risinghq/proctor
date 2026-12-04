@@ -36,6 +36,12 @@ PDF, so the server always reads a consistent pair.
 
 ## What the student sees
 
+| Waiting | Open |
+| --- | --- |
+| ![Waiting screen with a countdown to the start](images/student-waiting.png) | ![The exam with the time remaining](images/student-open.png) |
+| **Five minutes left** | **Closed** |
+| ![The exam with the five minute warning](images/student-warning.png) | ![Screen saying the exam time has ended](images/student-closed.png) |
+
 The time left changes colour with five minutes and with one minute to go, and a
 notice says so for 15 seconds. The page counts the time itself: it closes the
 exam at `closesAt` even if the kiosk server has stopped. When the server has not

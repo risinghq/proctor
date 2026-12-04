@@ -5,6 +5,9 @@
     -TlsPort 8481
 ```
 
+![The room console with one exam published, two laptops ready and two with
+problems](images/console.png)
+
 Run as administrator on one Windows PC in the room, in a window prepared as
 for the [install](install.md). Open the page on the
 console PC at `http://localhost:<port>/`. Each laptop's exam window follows
