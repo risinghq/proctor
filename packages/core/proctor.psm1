@@ -929,6 +929,13 @@ function Set-StudentAccount {
         # Auto-logon signs in with an empty password. It stops when that password
         # expires or when the student sets one from the Ctrl+Alt+Del screen.
         Set-LocalUser -Name $UserName -PasswordNeverExpires $true -UserMayChangePassword $false
+        # The sign-in screen leaves out an account that is in no group, and the
+        # student needs it there to get back after signing out.
+        try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $UserName -ErrorAction Stop
+        } catch [Microsoft.PowerShell.Commands.MemberExistsException] {
+            Write-Verbose "$UserName is already in the Users group."
+        }
     }
     return (Get-LocalUser -Name $UserName).SID.Value
 }
