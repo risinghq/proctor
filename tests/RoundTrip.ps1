@@ -53,7 +53,8 @@ function Invoke-TestConsole {
     $process = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
         -ArgumentList "-NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$script`" $Arguments" `
         -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
-    $deadline = (Get-Date).AddMinutes(2)
+    # A first start in a VM on a loaded host has taken almost four minutes.
+    $deadline = (Get-Date).AddMinutes(6)
     do {
         $printed = [string](Get-Content -Path "$log.out" -Raw -ErrorAction SilentlyContinue)
         if ($printed -match 'consoleFingerprint: ([0-9A-F]{64})') {
@@ -245,6 +246,7 @@ Write-Information 'Checking install state...'
 $account = Get-LocalUser -Name $userName -ErrorAction SilentlyContinue
 Assert-True ($null -ne $account) "account $userName exists"
 $sid = $account.SID.Value
+Assert-True ($null -eq $account.PasswordExpires) 'student password never expires'
 
 $profileEntry = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
 Assert-True ($null -ne $profileEntry) 'profile exists without a logon'
@@ -264,8 +266,10 @@ try {
     Assert-True (Test-Path "$($hive.Root)\Software\Policies\Microsoft\Edge") 'Edge policies in the student hive'
     if ((Get-LockdownMode -EditionId $editionId) -eq 'RegistryLockdown') {
         Assert-True (Test-Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") 'Explorer restrictions in the student hive'
-        $runKey = Get-ItemProperty -Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Run"
-        Assert-True ($runKey.ProctorKiosk -like '*--kiosk*') 'kiosk autorun present'
+        $system = Get-ItemProperty -Path "$($hive.Root)\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+        Assert-True ($system.Shell -like '*\shell.ps1*') 'kiosk shell replaces Explorer'
+        $sticky = Get-ItemProperty -Path "$($hive.Root)\Control Panel\Accessibility\StickyKeys"
+        Assert-True ($sticky.Flags -eq '506') 'the Sticky Keys hotkey is off'
     }
 }
 finally {
@@ -285,9 +289,9 @@ $blockFilter = Get-NetFirewallRule -DisplayName "BlockInternet-$userName" | Get-
 Assert-True ($blockFilter.LocalUser -match [regex]::Escape($sid)) 'block rule applies to the student SID'
 
 # Windows Firewall never filters loopback, so the probe dials an outside host.
-# The admin control connection shows the host is reachable from this runner.
-$probeTarget = ([System.Net.Dns]::GetHostAddresses('github.com') |
-    Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).IPAddressToString
+# The admin control connection shows the host is reachable from this runner. It
+# is an address because the test VM resolves no names.
+$probeTarget = '1.1.1.1'
 $control = New-Object System.Net.Sockets.TcpClient
 $controlConnected = $false
 try {
@@ -492,6 +496,7 @@ $shareExamJson = Join-Path $deviceDir 'exam.json'
 icacls.exe $shareExamJson /deny "${shareUser}:R" | Out-Null
 $info = Get-SyncRunResult -TaskName "ExamSync-$userName"
 Assert-True ($info.LastTaskResult -ne 0) 'sync task fails when exam.json is unreadable'
+Assert-True ((Get-Content -Path 'C:\ProgramData\proctor\sync.status' -Raw) -eq 'error') 'a failed sync records an error'
 Assert-True ((Get-CurrentExamDir) -eq $examDir) 'failed sync keeps the previous version current'
 Assert-True (Test-Path (Join-Path $examDir 'exam.json')) 'cached exam.json kept on a denied share file'
 icacls.exe $shareExamJson /remove:d $shareUser | Out-Null
@@ -527,7 +532,7 @@ $deadline = (Get-Date).AddSeconds(20)
 do {
     $rows = $null
     try {
-        $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+        $rows = (Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
     }
     catch {
         $rows = @()
@@ -540,6 +545,15 @@ do {
     }
 } while (-not $ready -and (Get-Date) -lt $deadline)
 Assert-True $ready '/devices lists device 01 with its phase within 20 s'
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$synced = $false
+$deadline = (Get-Date).AddSeconds(20)
+do {
+    $device = (Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '01' }
+    $synced = $device.syncStatus -eq 'ok'
+    if (-not $synced) { Start-Sleep -Seconds 2 }
+} while (-not $synced -and (Get-Date) -lt $deadline)
+Assert-True $synced 'the heartbeat reports the last sync result'
 $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset]::UtcNow).ToString('o')
     phase = 'waiting'; pdfVersion = $null; lockdownMode = 'test'; syncStatus = 'error'; sentAt = ([datetimeoffset]::UtcNow).ToString('o')
 } | ConvertTo-Json -Compress
@@ -573,7 +587,7 @@ $rebootedBeat = $rebootedBeat | ConvertTo-Json -Compress
 1..2 | ForEach-Object {
     Invoke-ConsoleRequest @tlsRequest -Body $rebootedBeat -Token $tlsToken | Out-Null
 }
-$tlsRow = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '98' }
+$tlsRow = (Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5) | Where-Object { $_.device -eq '98' }
 Assert-True ($tlsRow.flags -contains 'rebooted') 'reboot alert survives a subsequent heartbeat'
 Assert-True ($tlsRow.flags -contains 'sync-error') 'a reported sync failure is shown to the supervisor'
 
@@ -634,7 +648,7 @@ Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10 | Out-Null
 $reported = $false
 $deadline = (Get-Date).AddSeconds(20)
 do {
-    $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+    $rows = (Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
     $device = $rows | Where-Object { $_.device -eq '01' }
     $reported = $device.publicationId -eq $publicationId -and $device.flags -notcontains 'publication-pending'
     if (-not $reported) { Start-Sleep -Seconds 1 }
@@ -645,16 +659,10 @@ Write-Information 'Checking room recovery after a restart...'
 $recoveryPort = Get-FreePort
 $recoveryTlsPort = Get-FreePort
 $recoveryShare = Join-Path $env:TEMP "proctor-recovery-$recoveryPort"
-$recovery = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$consoleScript`" -Port $recoveryPort -TlsPort $recoveryTlsPort -TokensFile `"$tokensFile`" -SharePath `"$recoveryShare`""
+$recovery = (Invoke-TestConsole -Arguments "-Port $recoveryPort -TlsPort $recoveryTlsPort -TokensFile `"$tokensFile`" -SharePath `"$recoveryShare`"").Process
 try {
     $recoveryBase = "http://127.0.0.1:$recoveryPort"
-    $deadline = (Get-Date).AddSeconds(20)
-    do {
-        try { $recoveryRows = @(Invoke-RestMethod -Uri "$recoveryBase/devices" -TimeoutSec 2); break }
-        catch { Start-Sleep -Seconds 1 }
-    } while ((Get-Date) -lt $deadline)
-    $recoveryDevice = $recoveryRows | Where-Object { $_.device -eq '01' }
+    $recoveryDevice = (Invoke-RestMethod -Uri "$recoveryBase/devices" -TimeoutSec 30) | Where-Object { $_.device -eq '01' }
     Assert-True ($recoveryDevice.flags -contains 'publication-unknown') 'unavailable share reports unknown publication'
     New-Item -ItemType Directory -Path (Join-Path $recoveryShare 'Device 01') -Force | Out-Null
     Copy-Item (Join-Path $deviceDir 'publication.txt') (Join-Path $recoveryShare 'Device 01')
@@ -662,7 +670,7 @@ try {
     $recoveryKey = [regex]::Match($recoveryPage, "'X-Proctor-Session': '([0-9a-f]+)'").Groups[1].Value
     Invoke-WebRequest -Uri "$recoveryBase/recover" -Method Post -UseBasicParsing `
         -Headers @{ Origin = $recoveryBase; 'X-Proctor-Session' = $recoveryKey } | Out-Null
-    $recoveryDevice = @(Invoke-RestMethod -Uri "$recoveryBase/devices") | Where-Object { $_.device -eq '01' }
+    $recoveryDevice = (Invoke-RestMethod -Uri "$recoveryBase/devices") | Where-Object { $_.device -eq '01' }
     Assert-True ($recoveryDevice.flags -contains 'publication-pending') 'rechecked share restores the expected publication'
     Assert-True ($recoveryDevice.flags -notcontains 'publication-unknown') 'rechecked share clears the unknown flag'
 }
@@ -681,7 +689,7 @@ Stop-ScheduledTask -TaskName "ExamServer-$userName"
 $offline = $false
 $deadline = (Get-Date).AddSeconds(30)
 do {
-    $rows = @(Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
+    $rows = (Invoke-RestMethod -Uri "$consoleBase/devices" -TimeoutSec 5)
     $device = $rows | Where-Object { $_.device -eq '01' }
     if ($device -and $device.flags -contains 'offline') {
         $offline = $true

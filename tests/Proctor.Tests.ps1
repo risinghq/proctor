@@ -289,6 +289,34 @@ Describe 'Test-ExamPdfServable' {
     }
 }
 
+Describe 'Get-SyncStatus' {
+    BeforeEach {
+        $script:statusDir = Join-Path ([System.IO.Path]::GetTempPath()) ('proctor-sync-' + [guid]::NewGuid())
+        New-Item -Path $statusDir -ItemType Directory -Force | Out-Null
+    }
+
+    AfterEach {
+        Remove-Item -Path $statusDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'is unknown before the first sync finishes' {
+        Get-SyncStatus -DataDir $statusDir | Should -Be 'unknown'
+    }
+
+    It 'reports the last finished run' {
+        Set-SyncStatus -DataDir $statusDir -Status 'error'
+        Get-SyncStatus -DataDir $statusDir | Should -Be 'error'
+        Set-SyncStatus -DataDir $statusDir -Status 'ok'
+        Get-SyncStatus -DataDir $statusDir | Should -Be 'ok'
+    }
+
+    It 'is unknown once the sync stops finishing runs' {
+        Set-SyncStatus -DataDir $statusDir -Status 'ok'
+        (Get-Item -Path (Join-Path $statusDir 'sync.status')).LastWriteTime = (Get-Date).AddMinutes(-6)
+        Get-SyncStatus -DataDir $statusDir | Should -Be 'unknown'
+    }
+}
+
 Describe 'Resolve-ExamVersion' {
     BeforeAll {
         $script:dataDir = Join-Path ([System.IO.Path]::GetTempPath()) ('proctor-ver-' + [guid]::NewGuid())
