@@ -57,7 +57,9 @@ When `console.json` names a console, the server also posts a heartbeat to
 it every five seconds on a background runspace, so a slow or dead console
 never blocks a request. Each reply carries the console's time; the server
 keeps the offset and runs the exam window on it (`clockSource` in `/state`
-reports `console`, `local` until the first reply lands).
+reports `console`, `local` until the first reply lands). Only the student page
+asks for `/state`, so the heartbeat also reports how long ago that last was
+(`pageSilentSeconds`), counted from the server's start.
 
 ## The console
 

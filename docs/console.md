@@ -45,14 +45,18 @@ name must match the console URL, and each laptop must trust the authority.
 
 ## Publish an exam
 
-Choose a PDF, title, opening and closing time, and the device folders in the
-room page. Use the folder names on the share, separated by commas. Select
-Publish. The page reports success or the device where publication stopped.
-If it stops, fix the error and publish again. Laptops sync once a minute. To start or end
-the exam early, keep the PDF and device folders selected and choose Start now
-or Close now.
+Choose a PDF, title, opening and closing time in the room page. The folders
+field fills with the share folders of the registered devices; remove the ones
+that do not take this exam. Select Publish. The page reports success or the
+device where publication stopped. If it stops, fix the error and publish again.
+Laptops sync once a minute.
 
-The room page and publication endpoint accept requests from the console PC only.
+**Published now** lists each exam that a device folder points at, with its
+times and folders. Start now and Close now ask for confirmation, then publish
+the same PDF again with the new time. Nothing is uploaded again. A closed exam
+cannot be reopened; publish it with new times.
+
+The room page and its endpoints accept requests from the console PC only.
 
 ## What it does
 
@@ -60,7 +64,10 @@ On start the console reserves the room page URL for the current user, binds the
 certificate to the TLS port and allows that port on Private networks. It
 removes the TLS reservation, binding and firewall rules when it stops normally,
 and the room page reservation if it created it. The certificate stays.
-While it runs it accepts `POST /heartbeat` from the laptops and serves the page, which polls `/devices` every two seconds.
+While it runs it accepts `POST /heartbeat` from the laptops and serves the
+page, which polls `/devices` every two seconds. When the console stops
+answering, the page says so and greys out the table, with the time of its last
+answer.
 
 Each registered device has a row with its last heartbeat, phase, PDF version,
 lockdown mode, clock offset and flags. The offset is the console's clock minus
@@ -68,7 +75,12 @@ the laptop's clock.
 
 ## Flags
 
+The page shows each flag as a sentence that says what to do, with the time the
+console first saw it. Hover over the sentence to see the flag's name.
+
 - `offline`: no heartbeat has arrived, or the last one was at least 15 s ago.
+- `page-silent`: the laptop reports, but its exam page has not asked the laptop
+  for the exam state in 15 s. The browser is closed, frozen or never loaded.
 - `rebooted`: the device reported a new boot time in the last five minutes.
 - `duplicate`: two machine ids for one device number in the last 60 s.
 - `wrong-version`: the PDF version differs from the majority.
