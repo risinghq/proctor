@@ -247,6 +247,7 @@ $account = Get-LocalUser -Name $userName -ErrorAction SilentlyContinue
 Assert-True ($null -ne $account) "account $userName exists"
 $sid = $account.SID.Value
 Assert-True ($null -eq $account.PasswordExpires) 'student password never expires'
+Assert-True (@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $sid }).Count -eq 1) 'student is a user, so the sign-in screen lists the account'
 
 $profileEntry = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
 Assert-True ($null -ne $profileEntry) 'profile exists without a logon'
@@ -560,8 +561,16 @@ $tlsBeat = @{ device = '98'; machineId = 'tls-test'; bootTime = ([datetimeoffset
 $tlsRequest = @{ Method = 'POST'; Uri = "https://localhost:$tlsPort/heartbeat"; Fingerprint = $roomConsole.Fingerprint }
 $tlsReply = Invoke-ConsoleRequest @tlsRequest -Body $tlsBeat -Token $tlsToken
 Assert-True ($tlsReply.StatusCode -eq 200 -and ($tlsReply.Content | ConvertFrom-Json).serverTime) 'authenticated heartbeat succeeds over pinned TLS'
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'apps\it\check.ps1') -Config $configPath
-Assert-True ($LASTEXITCODE -eq 0) 'IT check passes on the installed laptop with a pinned console'
+$checkScript = Join-Path $root 'apps\it\check.ps1'
+# With -Config, then with no arguments, which reads what install recorded.
+foreach ($arguments in @(@('-Config', $configPath), @())) {
+    $checkOutput = @(& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $checkScript @arguments)
+    $checkOutput | ForEach-Object { Write-Information "  $_" }
+    Assert-True ($LASTEXITCODE -eq 2) "IT check asks for the restart after install ($arguments)"
+    Assert-True (@($checkOutput | Where-Object { $_ -like 'FAIL *' }).Count -eq 0) 'IT check fails nothing on the installed laptop'
+    Assert-True ($checkOutput -contains 'PASS console connection') 'IT check reaches the pinned console'
+    Assert-True (@($checkOutput | Where-Object { $_ -like 'PENDING student screen*' }).Count -eq 1) 'IT check does not pass the student screen before the restart'
+}
 
 # The same process just accepted this server, so a refusal here also shows a
 # pooled connection is not handed to a request pinned to something else.
@@ -620,8 +629,10 @@ Remove-Item -Path (Join-Path $deviceDir 'exam.json') -Force
 
 Write-Information 'Publishing from the room console...'
 $page = (Invoke-WebRequest -Uri "$consoleBase/" -UseBasicParsing).Content
-$match = [regex]::Match($page, "'X-Proctor-Session': '([0-9a-f]+)'")
+$match = [regex]::Match($page, 'name="proctor-session" content="([0-9a-f]+)"')
 Assert-True $match.Success 'room page carries a session key'
+$assets = Invoke-WebRequest -Uri "$consoleBase/console.js" -UseBasicParsing
+Assert-True ($assets.StatusCode -eq 200) 'console serves the room page script'
 $publication = @{
     pdf = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
     title = 'Console exam'
@@ -655,6 +666,20 @@ do {
 } while (-not $reported -and (Get-Date) -lt $deadline)
 Assert-True $reported 'console confirms the exact publication on the laptop'
 
+Write-Information 'Closing the exam from the room console...'
+$listed = Invoke-RestMethod -Uri "$consoleBase/publication" -TimeoutSec 10
+$current = @($listed.exams) | Where-Object { $_.id -eq $publicationId }
+Assert-True ($current.title -eq 'Console exam') 'console lists the current publication'
+$change = @{ id = $publicationId; action = 'close' } | ConvertTo-Json -Compress
+$closing = Invoke-WebRequest -Uri "$consoleBase/reschedule" -Method Post -Body $change -ContentType 'application/json' `
+    -Headers @{ Origin = $consoleBase; 'X-Proctor-Session' = $match.Groups[1].Value } -UseBasicParsing
+Assert-True ($closing.StatusCode -eq 200) 'console closes the exam without a new upload'
+Invoke-SyncTask -TaskName "ExamSync-$userName"
+$state = Invoke-RestMethod -Uri "$kioskBase/state" -TimeoutSec 10
+Assert-True ($state.phase -eq 'closed') 'the laptop reads the exam as closed'
+$publicationId = (Get-Content (Join-Path (Get-CurrentExamDir) 'publication.txt') -Raw).Trim()
+Assert-True ($publicationId -ne $current.id) 'closing publishes a new version'
+
 Write-Information 'Checking room recovery after a restart...'
 $recoveryPort = Get-FreePort
 $recoveryTlsPort = Get-FreePort
@@ -667,7 +692,7 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $recoveryShare 'Device 01') -Force | Out-Null
     Copy-Item (Join-Path $deviceDir 'publication.txt') (Join-Path $recoveryShare 'Device 01')
     $recoveryPage = (Invoke-WebRequest -Uri "$recoveryBase/" -UseBasicParsing).Content
-    $recoveryKey = [regex]::Match($recoveryPage, "'X-Proctor-Session': '([0-9a-f]+)'").Groups[1].Value
+    $recoveryKey = [regex]::Match($recoveryPage, 'name="proctor-session" content="([0-9a-f]+)"').Groups[1].Value
     Invoke-WebRequest -Uri "$recoveryBase/recover" -Method Post -UseBasicParsing `
         -Headers @{ Origin = $recoveryBase; 'X-Proctor-Session' = $recoveryKey } | Out-Null
     $recoveryDevice = (Invoke-RestMethod -Uri "$recoveryBase/devices") | Where-Object { $_.device -eq '01' }
@@ -827,14 +852,29 @@ $preflightOutput = @(& $preflightScript -Config $configPath -ShareCredential $ba
 Assert-True ($LASTEXITCODE -ne 0) 'preflight fails for a bad share credential'
 Assert-True (@($preflightOutput | Where-Object { $_ -like 'FAIL exam share*' }).Count -eq 1) 'preflight identifies the share failure'
 
+Write-Information 'Checking preflight on a ready laptop and with a logon notice...'
+$preflightOutput = @(& $preflightScript -Config $configPath -ShareCredential $shareCredential)
+$preflightOutput | ForEach-Object { Write-Information "  $_" }
+Assert-True ($LASTEXITCODE -eq 0) 'preflight passes on a ready laptop'
+$noticeKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$noticeBefore = [string](Get-ItemProperty -Path $noticeKey).legalnoticecaption
+Set-ItemProperty -Path $noticeKey -Name legalnoticecaption -Value 'Proctor test notice'
+try {
+    $preflightOutput = @(& $preflightScript -Config $configPath -ShareCredential $shareCredential)
+    Assert-True (@($preflightOutput | Where-Object { $_ -like 'FAIL automatic sign-in*' }).Count -eq 1) 'preflight reports a logon notice'
+}
+finally {
+    Set-ItemProperty -Path $noticeKey -Name legalnoticecaption -Value $noticeBefore
+}
+
 Write-Information 'Checking IT diagnosis and repair...'
-$checkScript = Join-Path $root 'apps\it\check.ps1'
 $repairScript = Join-Path $root 'apps\it\repair.ps1'
 Disable-NetFirewallRule -DisplayName "BlockInternet-$userName"
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $checkScript -Config $configPath
-Assert-True ($LASTEXITCODE -ne 0) 'preflight fails for a disabled student firewall rule'
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $repairScript -Config $configPath
-Assert-True ($LASTEXITCODE -eq 0) 'repair restores the rule and passes preflight'
+$checkOutput = @(& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $checkScript)
+Assert-True ($LASTEXITCODE -eq 1) 'check fails for a disabled student firewall rule'
+Assert-True (@($checkOutput | Where-Object { $_ -like 'FAIL student firewall rule*' }).Count -eq 1) 'check names the firewall rule'
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $repairScript
+Assert-True ($LASTEXITCODE -eq 2) 'repair from the install record leaves only the restart'
 Assert-True ((Get-NetFirewallRule -DisplayName "BlockInternet-$userName").Enabled -eq 'True') 'student firewall rule is enabled after repair'
 
 Write-Information 'Checking uninstall refuses a corrupt install record...'
@@ -877,8 +917,9 @@ New-Item -Path 'C:\ProgramData\proctor' -ItemType Directory -Force | Out-Null
 '{ "port": ' + $kioskPort + ', "urlAclCreated": true, "urlAclSddl": "' + $sddl + '" }' |
     Set-Content -Path 'C:\ProgramData\proctor\install.json' -Encoding UTF8
 & netsh.exe http add urlacl "url=$kioskBase/" "sddl=D:(A;;GX;;;SY)(A;;GX;;;BA)" | Out-Null
-& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName
-Assert-True ($LASTEXITCODE -eq 0) 'uninstall exits 0 on a changed reservation ACL'
+& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path -Path $root -ChildPath 'apps\it\uninstall.ps1') -Force -UserName $userName `
+    -ConsoleUrl 'https://room:8443' -ConsoleTokensFile 'tokens.json'
+Assert-True ($LASTEXITCODE -eq 0) 'uninstall takes install arguments and exits 0 on a changed reservation ACL'
 Assert-True ($null -ne (Get-UrlAclReservation -Prefix "$kioskBase/")) 'reservation with a different ACL survives uninstall'
 & netsh.exe http delete urlacl "url=$kioskBase/" | Out-Null
 Assert-True ($null -eq (Get-UrlAclReservation -Prefix "$kioskBase/")) 'URL ACL removed'

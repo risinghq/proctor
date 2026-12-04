@@ -1,9 +1,9 @@
 # proctor
 
-proctor locks a Windows laptop down for an exam. The institution drops a
-PDF on its SMB share; the laptop shows it full screen during the scheduled
-window and nothing else. Students answer on paper. Uninstalling restores
-the laptop.
+proctor locks a Windows laptop down for an exam. The institution publishes a
+PDF to its SMB share; the laptop shows it full screen during the scheduled
+window and nothing else. Students answer on paper. Uninstalling removes what
+the install added.
 
 ```powershell
 .\apps\it\install.ps1 -Config .\config.json
@@ -21,8 +21,9 @@ option):
 }
 ```
 
-To publish an exam, drop the PDF in `\\<server>\<share>\Dispositivo 01`
-on the share. See [docs/send-an-exam.md](docs/send-an-exam.md).
+To publish an exam, use the room [console](docs/console.md), or drop the PDF
+in `\\<server>\<share>\Dispositivo 01`. See
+[docs/send-an-exam.md](docs/send-an-exam.md).
 
 - Single-app kiosk on Pro, Education and Enterprise; on Home and Server the
   kiosk replaces the Windows desktop.

@@ -50,8 +50,16 @@ $script:lastBadJson = $null
 # When install wrote console.json the server heartbeats to the proctor's
 # console every 5 s on its own runspace, so a slow or dead console can never
 # block a page request. The shared table carries the last computed clock
-# offset back and the current phase and PDF version forward.
-$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null })
+# offset back and the current phase and PDF version forward. PageSeenAt starts
+# at launch, so a page that never loads reads as silent too.
+$script:beat = [hashtable]::Synchronized(@{ Offset = $null; Phase = 'none'; PdfVersion = $null; PublicationId = $null
+        PageSeenAt = [datetimeoffset]::UtcNow })
+$script:pageSeen = $false
+
+function Register-PageRead {
+    $script:beat.PageSeenAt = [datetimeoffset]::UtcNow
+    $script:pageSeen = $true
+}
 $heartbeat = $null
 $heartbeatRunspace = $null
 $consolePath = Join-Path $DataDir 'console.json'
@@ -107,6 +115,7 @@ if (Test-Path $consolePath) {
                         publicationId = $beat.Shared.PublicationId
                         lockdownMode = $beat.Lockdown
                         syncStatus   = Get-SyncStatus -DataDir $beat.DataDir
+                        pageSilentSeconds = [int]([datetimeoffset]::UtcNow - $beat.Shared.PageSeenAt).TotalSeconds
                         sentAt       = $sentAt.ToUniversalTime().ToString('o')
                     } | ConvertTo-Json -Compress
                     $answer = Invoke-ConsoleRequest -Method POST -Uri $beat.Url -Body $body `
@@ -186,6 +195,8 @@ while ($listener.IsListening) {
                 -ContentType 'text/html; charset=utf-8'
         }
         elseif ($path -eq '/state') {
+            # check.ps1 asks too, and must not pass for the student's screen.
+            if ($context.Request.QueryString['from'] -ne 'check') { Register-PageRead }
             $state = Get-KioskState -VersionDir (Resolve-ExamVersion -DataDir $DataDir)
             $json = @{
                 phase            = $state.Phase
@@ -194,12 +205,14 @@ while ($listener.IsListening) {
                 secondsLeft      = $state.SecondsLeft
                 pdfVersion       = $script:pdfVersion
                 clockSource      = if ($null -ne $script:beat.Offset) { 'console' } else { 'local' }
+                pageSeen         = $script:pageSeen
             } | ConvertTo-Json -Compress
             Send-Response -Context $context -StatusCode 200 `
                 -Bytes ([System.Text.Encoding]::UTF8.GetBytes($json)) `
                 -ContentType 'application/json; charset=utf-8'
         }
         elseif ($path -eq '/exam.pdf') {
+            Register-PageRead
             $versionDir = Resolve-ExamVersion -DataDir $DataDir
             $state = Get-KioskState -VersionDir $versionDir
             $pdfPath = if ($versionDir) { Join-Path $versionDir 'Exam.pdf' } else { $null }

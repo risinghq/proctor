@@ -15,6 +15,6 @@ if ($Task -eq 'lint') {
     if ($findings) { exit 1 }
 }
 else {
-    $result = Invoke-Pester -Path ./tests/Proctor.Tests.ps1 -Output Detailed -PassThru
+    $result = Invoke-Pester -Path ./tests -Output Detailed -PassThru
     if ($result.FailedCount -gt 0) { exit 1 }
 }

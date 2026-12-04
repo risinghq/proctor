@@ -70,6 +70,17 @@ function Invoke-StudentCommand {
 
 $first = Wait-KioskPage -Message 'the student is signed in and the kiosk page polls the server'
 
+# The sync item fails here, because the boot check installs with no share.
+$checkOutput = @(& powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'apps\it\check.ps1'))
+$checkOutput | ForEach-Object { Write-Information "  $_" }
+foreach ($item in 'student account', 'automatic sign-in', 'kiosk server', 'student screen') {
+    if ($checkOutput -notcontains "PASS $item") { throw "ASSERT FAILED: check.ps1 does not pass '$item' after the restart" }
+}
+if (@($checkOutput | Where-Object { $_ -like 'PENDING *' -or $_ -like 'RESTART NEEDED*' })) {
+    throw 'ASSERT FAILED: check.ps1 still waits for a restart after one'
+}
+Write-Information '  ok: check.ps1 sees the student screen after the restart'
+
 $lockdown = Get-LockdownMode -EditionId (Get-WindowsEditionId)
 if ($lockdown -eq 'RegistryLockdown') {
     if (Get-StudentProcess -Name 'explorer.exe') { throw 'ASSERT FAILED: Explorer runs in the student session' }

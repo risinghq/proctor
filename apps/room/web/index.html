@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="{{Language}}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="proctor-session" content="{{Session}}">
+    <title>proctor console</title>
+    <link rel="stylesheet" href="/console.css">
+</head>
+<body>
+    <h1 data-text="heading"></h1>
+    <p id="stale" role="alert" hidden></p>
+    <section>
+        <h2 data-text="current"></h2>
+        <ul id="exams"></ul>
+        <p id="exams-note"></p>
+        <p id="exams-result" role="status"></p>
+        <button id="recover" type="button" data-text="recheck"></button>
+        <p id="recovery-result" role="status"></p>
+    </section>
+    <section>
+        <h2 data-text="newExam"></h2>
+        <form id="publish">
+            <label><span data-text="pdf"></span> <input id="pdf" type="file" accept="application/pdf" required></label>
+            <label><span data-text="title"></span> <input id="title" required></label>
+            <label><span data-text="opens"></span> <input id="opens" type="datetime-local" step="1" required></label>
+            <label><span data-text="closes"></span> <input id="closes" type="datetime-local" step="1" required></label>
+            <label><span data-text="folders"></span> <input id="folders" size="40" required></label>
+            <button type="submit" data-text="publish"></button>
+            <p id="publish-result" role="status"></p>
+        </form>
+    </section>
+    <table id="devices">
+        <thead>
+            <tr>
+                <th data-text="device"></th>
+                <th data-text="lastSeen"></th>
+                <th data-text="phase"></th>
+                <th data-text="version"></th>
+                <th data-text="lockdown"></th>
+                <th data-text="offset"></th>
+                <th data-text="flags"></th>
+            </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+    </table>
+    <script src="/console.js"></script>
+</body>
+</html>

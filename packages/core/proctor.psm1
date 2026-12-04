@@ -160,6 +160,74 @@ function Resolve-ProctorConfig {
     }
 }
 
+$script:SettingNames = 'Server', 'Share', 'UserPrefix', 'DeviceNumber', 'ExamTitle', 'Language', 'ShareUser', 'Port',
+    'ConsoleUrl', 'ConsoleToken', 'ConsoleTokensFile', 'ConsoleFingerprint'
+
+function Get-ConsoleTokenFromFile {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DeviceNumber
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Console tokens file not found: $Path" }
+    $tokens = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    $token = $tokens.PSObject.Properties[$DeviceNumber]
+    if (-not $token) { throw "The console tokens file has no token for device '$DeviceNumber': $Path" }
+    return [string]$token.Value
+}
+
+function Read-ProctorSetting {
+    # The settings an IT script runs with: its own parameters over the config
+    # file. With UseRecord and neither given, the ones install recorded.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Bound,
+        [string]$Config,
+        [switch]$UseRecord,
+        [string]$DataDir = 'C:\ProgramData\proctor'
+    )
+
+    $parameters = @{}
+    foreach ($name in $script:SettingNames) {
+        # Windows PowerShell 5.1 cannot call Contains on $PSBoundParameters.
+        if ($Bound.Keys -contains $name) { $parameters[$name] = $Bound[$name] }
+    }
+    $file = @{}
+    if ($Config) { $file = Read-ProctorConfigFile -Path $Config }
+
+    if ($UseRecord -and -not $Config -and $parameters.Count -eq 0) {
+        $info = Read-ProctorInstallInfo -DataDir $DataDir
+        if (-not $info -or -not $info.PSObject.Properties['settings']) {
+            throw 'This laptop has no install record of its settings. Pass -Config or the install parameters.'
+        }
+        foreach ($property in $info.settings.PSObject.Properties) {
+            if ($null -ne $property.Value) { $parameters[$property.Name] = [string]$property.Value }
+        }
+        if ($parameters['ConsoleUrl']) { $parameters['ConsoleToken'] = Read-ConsoleToken -DataDir $DataDir }
+    }
+
+    # A tokens file named on the command line outranks a token in the config,
+    # so one shared config can serve every laptop.
+    $tokensFile = $null
+    if (-not $parameters['ConsoleToken']) {
+        if ($parameters['ConsoleTokensFile']) { $tokensFile = $parameters['ConsoleTokensFile'] }
+        elseif (-not $file['consoleToken'] -and $file['consoleTokensFile']) {
+            $tokensFile = $file['consoleTokensFile']
+            if (-not [System.IO.Path]::IsPathRooted($tokensFile)) {
+                $tokensFile = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Config).ProviderPath) $tokensFile
+            }
+        }
+    }
+    if ($tokensFile) {
+        $device = Get-ConfigValue -Parameters $parameters -File $file -Name 'DeviceNumber' -Default ''
+        $parameters['ConsoleToken'] = Get-ConsoleTokenFromFile -Path $tokensFile -DeviceNumber $device
+    }
+
+    return Resolve-ProctorConfig -Parameters $parameters -File $file
+}
+
 function Get-UninstallUserName {
     [CmdletBinding()]
     [OutputType([string])]
@@ -412,6 +480,10 @@ function Read-ConsoleHeartbeat {
         PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
         SyncStatus = if ($spec.syncStatus -in @('ok', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
+        # Absent from laptops installed before the field existed.
+        PageSilentSeconds = if ($spec.pageSilentSeconds -is [int] -or $spec.pageSilentSeconds -is [long]) {
+            [long]$spec.pageSilentSeconds
+        } else { $null }
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
 }
@@ -533,6 +605,9 @@ function Get-ConsoleFlag {
     if (($Now - $Entry.LastSeen).TotalSeconds -ge 15) {
         $flags += 'offline'
     }
+    elseif ($Entry.PageSilentSeconds -ge 15) {
+        $flags += 'page-silent'
+    }
     if ($Entry.RebootedAt -and ($Now - $Entry.RebootedAt).TotalSeconds -lt 300) {
         $flags += 'rebooted'
     }
@@ -593,6 +668,38 @@ function Get-ConsoleDeviceRow {
         }
     }
     return @($rows)
+}
+
+function Add-ConsoleFlagSince {
+    # Gives each row a flagSince map. Seen carries the first time a flag was
+    # observed between calls, and forgets a flag once it clears, so a flag that
+    # returns starts a new time. An offline laptop dates from its last signal.
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Rows,
+        [Parameter(Mandatory)]
+        [hashtable]$Seen,
+        [Parameter(Mandatory)]
+        [datetimeoffset]$Now
+    )
+
+    $active = @{}
+    foreach ($row in $Rows) {
+        $since = @{}
+        foreach ($flag in $row.flags) {
+            $key = "$($row.device)/$flag"
+            if (-not $Seen.ContainsKey($key)) { $Seen[$key] = $Now.ToUniversalTime().ToString('o') }
+            $active[$key] = $true
+            $since[$flag] = if ($flag -eq 'offline' -and $row.lastSeen) { $row.lastSeen } else { $Seen[$key] }
+        }
+        $row | Add-Member -NotePropertyName flagSince -NotePropertyValue $since -Force
+    }
+    foreach ($key in @($Seen.Keys)) {
+        if (-not $active.ContainsKey($key)) { $Seen.Remove($key) }
+    }
 }
 
 function Set-SyncStatus {
@@ -822,6 +929,13 @@ function Set-StudentAccount {
         # Auto-logon signs in with an empty password. It stops when that password
         # expires or when the student sets one from the Ctrl+Alt+Del screen.
         Set-LocalUser -Name $UserName -PasswordNeverExpires $true -UserMayChangePassword $false
+        # The sign-in screen leaves out an account that is in no group, and the
+        # student needs it there to get back after signing out.
+        try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $UserName -ErrorAction Stop
+        } catch [Microsoft.PowerShell.Commands.MemberExistsException] {
+            Write-Verbose "$UserName is already in the Users group."
+        }
     }
     return (Get-LocalUser -Name $UserName).SID.Value
 }
@@ -981,6 +1095,10 @@ function Set-EdgePolicy {
         # A closed kiosk window must end the process, so the shell relaunches it.
         'BackgroundModeEnabled'        = 0
         'StartupBoostEnabled'          = 0
+        # Edge ignores the shortcut list for these two. Shift+Esc still opens the
+        # browser task manager, so it must not be able to end the exam page.
+        'TaskManagerEndProcessEnabled' = 0
+        'WebCaptureEnabled'            = 0
     }
     foreach ($policy in $policies.GetEnumerator()) {
         Set-ItemProperty -Path $edgeKey -Name $policy.Key -Value $policy.Value -Type DWord
@@ -988,9 +1106,20 @@ function Set-EdgePolicy {
 
     Set-ItemProperty -Path $edgeKey -Name 'NewTabPageLocation' -Value $KioskUrl -Type String
 
-    # Kiosk mode leaves these active. Help opens a window over the exam that
-    # Ctrl+W does not close.
-    $shortcuts = @{ disabled = @('help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab', 'history', 'downloads', 'favorites') }
+    # Kiosk mode leaves these active, and each opens something over the exam or
+    # in place of it: the help window ignores Ctrl+W, and the F12 prompt links to
+    # a denied settings page.
+    $shortcuts = @{ disabled = @(
+            'help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab'
+            'history', 'downloads', 'favorites', 'favorite_this_tab', 'favorite_all_tabs'
+            'show_favorites_bar_toggle', 'focus_favorites', 'dev_tools', 'dev_tools_console'
+            'dev_tools_elements', 'dev_tools_toggle', 'view_source'
+            'clear_browsing_data', 'settings_and_more_menu', 'focus_settings_and_more'
+            'focus_address_bar', 'focus_search', 'sidebar_search_selected_text', 'profile'
+            'duplicate_tab', 'reopen_tab', 'print', 'system_print', 'save_page'
+            'web_select', 'read_aloud_toggle', 'immersive_reader_toggle', 'caret_browsing_toggle'
+            'vertical_tabs_toggle', 'new_application_guard_window'
+        ) }
     Set-ItemProperty -Path $edgeKey -Name 'ConfigureKeyboardShortcuts' -Value (ConvertTo-Json -InputObject $shortcuts -Compress) -Type String
 
     $clearListKey = "$edgeKey\ClearBrowsingDataOnExitList"
@@ -1235,13 +1364,23 @@ function Save-ProctorInstallInfo {
 
     # The port lives here so uninstall removes the URL ACL install added,
     # even when uninstall is called with only -UserName. urlAclCreated
-    # records whether the reservation is Proctor's to delete.
+    # records whether the reservation is Proctor's to delete. check and repair
+    # run from settings, which holds no secret. installedAt tells check
+    # whether Windows has restarted since.
     $path = Join-Path $Config.DataDir 'install.json'
     if ($PSCmdlet.ShouldProcess($path, 'write install metadata')) {
         New-Item -Path $Config.DataDir -ItemType Directory -Force | Out-Null
         Set-ProctorDataAcl -Path $Config.DataDir
-        @{ port = $Config.Port; urlAclCreated = $UrlAclCreated; urlAclSddl = $UrlAclSddl } | ConvertTo-Json |
-            Set-Content -Path $path -Encoding UTF8
+        $settings = [ordered]@{
+            server = $Config.Server; share = $Config.Share; userPrefix = $Config.UserPrefix
+            deviceNumber = $Config.DeviceNumber; examTitle = $Config.ExamTitle; language = $Config.Language
+            shareUser = $Config.ShareUser; port = $Config.Port
+            consoleUrl = $Config.ConsoleUrl; consoleFingerprint = $Config.ConsoleFingerprint
+        }
+        [ordered]@{
+            port = $Config.Port; urlAclCreated = $UrlAclCreated; urlAclSddl = $UrlAclSddl
+            installedAt = [datetimeoffset]::Now.ToString('o'); settings = $settings
+        } | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8
     }
 }
 
@@ -1610,6 +1749,44 @@ function Test-PortChangeAllowed {
     return [int]$PriorInfo.port -eq $Port
 }
 
+function Get-KioskUrlPlan {
+    # What install will do with the kiosk's URL reservation. Throws when this
+    # laptop cannot take these settings, before anything has changed.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Config)
+
+    $priorInfo = $null
+    if (Test-Path (Join-Path $Config.DataDir 'install.json')) {
+        try { $priorInfo = Read-ProctorInstallInfo -DataDir $Config.DataDir }
+        catch { throw 'unreadable install.json; run uninstall.ps1 first' }
+    }
+    # A recorded port is the port of a previous install: a different one would
+    # orphan its URL reservation, so a port change requires an uninstall first.
+    if (-not (Test-PortChangeAllowed -PriorInfo $priorInfo -Port $Config.Port)) {
+        throw "proctor is installed on port $($priorInfo.port); run uninstall.ps1 before installing on port $($Config.Port)"
+    }
+    # A foreign reservation on the port means the kiosk server can never listen.
+    $reservation = Get-UrlAclReservation -Prefix $Config.KioskUrl
+    $plan = Get-UrlAclPlan -Exists ($null -ne $reservation) -Sddl $reservation.Sddl -PriorInfo $priorInfo -Port $Config.Port
+    if ($plan -eq 'Fail') {
+        throw "URL prefix $($Config.KioskUrl) is already reserved by $($reservation.User) (netsh http show urlacl url=$($Config.KioskUrl)). Pick a different -Port or remove that reservation."
+    }
+    return $plan
+}
+
+function Get-LogonNotice {
+    # Windows shows a logon notice before it signs anyone in, which stops
+    # the student's automatic sign-in.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop
+    # A stock Windows 11 holds one NUL character in the empty notice text.
+    return "$($policy.legalnoticecaption)$($policy.legalnoticetext)".Replace("`0", '').Trim()
+}
+
 function Add-KioskUrlAcl {
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([bool])]
@@ -1807,6 +1984,10 @@ Export-ModuleMember -Function @(
     'Get-ConfigValue',
     'Read-ProctorConfigFile',
     'Resolve-ProctorConfig',
+    'Get-ConsoleTokenFromFile',
+    'Read-ProctorSetting',
+    'Get-KioskUrlPlan',
+    'Get-LogonNotice',
     'Get-UninstallUserName',
     'Expand-ProctorTemplate',
     'Get-ExamState',
@@ -1818,6 +1999,7 @@ Export-ModuleMember -Function @(
     'Test-ConsoleAuthorization',
     'Get-ConsoleFlag',
     'Get-ConsoleDeviceRow',
+    'Add-ConsoleFlagSince',
     'Set-SyncStatus',
     'Get-SyncStatus',
     'Resolve-ExamVersion',

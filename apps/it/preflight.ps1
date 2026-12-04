@@ -1,13 +1,26 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Config,
-    [pscredential]$ShareCredential
+    [string]$Server,
+    [string]$Share,
+    [string]$UserPrefix,
+    [string]$DeviceNumber,
+    [string]$ExamTitle,
+    [ValidateSet('es', 'en')]
+    [string]$Language,
+    [string]$ShareUser,
+    [pscredential]$ShareCredential,
+    [int]$Port,
+    [string]$ConsoleUrl,
+    [string]$ConsoleToken,
+    [string]$ConsoleTokensFile,
+    [string]$ConsoleFingerprint,
+    [string]$Config
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\..\packages\core\proctor.psm1') -Force
-$settings = Resolve-ProctorConfig -File (Read-ProctorConfigFile -Path $Config)
+$settings = Read-ProctorSetting -Bound $PSBoundParameters -Config $Config
 $failed = 0
 $credential = $ShareCredential
 function Test-Requirement {
@@ -23,6 +36,12 @@ Test-Requirement 'Windows edition' {
     $edition = Get-WindowsEditionId
     if (-not $edition) { throw 'Windows edition could not be determined.' }
     Write-Output "  $edition : $(Get-LockdownMode -EditionId $edition)"
+}
+Test-Requirement 'automatic sign-in' {
+    if (Get-LogonNotice) { throw 'A logon notice is set, so Windows cannot sign the student in. Remove the "Interactive logon" message policy.' }
+}
+Test-Requirement 'kiosk port' {
+    Get-KioskUrlPlan -Config $settings | Out-Null
 }
 Test-Requirement 'exam share' {
     if (-not $credential -and $settings.ShareUser) {

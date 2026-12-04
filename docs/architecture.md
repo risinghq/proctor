@@ -9,8 +9,10 @@ that touches the system.
 
 ## Core data
 
-- `C:\ProgramData\proctor\install.json` — port, and whether Proctor
-  created the URL reservation plus its SDDL. Uninstall reads it.
+- `C:\ProgramData\proctor\install.json` — port, whether Proctor created the
+  URL reservation plus its SDDL, the install time and the install settings
+  without the console token. Uninstall reads the reservation; check and repair
+  read the settings and the time.
 - `C:\ProgramData\proctor\share.cred` — the share credential,
   DPAPI-encrypted (LocalMachine scope).
 - `C:\ProgramData\proctor\console.json` — the device number, console URL and
@@ -37,7 +39,7 @@ sequential; a failure can leave earlier devices on the new version.
 
 ## The sync
 
-The sync task runs [src/sync-exam.ps1](../apps/laptop/src/sync-exam.ps1) as SYSTEM
+The sync task runs [sync-exam.ps1](../apps/laptop/src/sync-exam.ps1) as SYSTEM
 every minute. It mounts the share root with `share.cred`, copies the
 newest PDF and `exam.json` from the device folder into a fresh version
 folder, then repoints `current.txt`. A failure before the swap changes
@@ -45,7 +47,7 @@ nothing; it prunes all but the current version and the one before it.
 
 ## The server
 
-The server task runs [src/server.ps1](../apps/laptop/src/server.ps1) as SYSTEM,
+The server task runs [server.ps1](../apps/laptop/src/server.ps1) as SYSTEM,
 started at boot and restarted on failure. It binds a `HttpListener` to
 `http://127.0.0.1:<port>/`. Each request resolves `current.txt` once and
 reads `exam.json` and `Exam.pdf` from that one version folder, so the
@@ -57,7 +59,11 @@ When `console.json` names a console, the server also posts a heartbeat to
 it every five seconds on a background runspace, so a slow or dead console
 never blocks a request. Each reply carries the console's time; the server
 keeps the offset and runs the exam window on it (`clockSource` in `/state`
-reports `console`, `local` until the first reply lands).
+reports `console`, `local` until the first reply lands). The student page asks
+for `/state`, so the heartbeat also reports how long ago that last was
+(`pageSilentSeconds`), counted from the server's start, and `/state` says
+whether it ever was (`pageSeen`). Check and repair ask with `?from=check`,
+which counts for neither.
 
 ## The console
 
@@ -77,6 +83,6 @@ publication status as unknown.
 [C:\Kiosk\index.html](../apps/laptop/src/index.html) polls `/state` every three
 seconds and renders the phase — waiting countdown, the PDF with time
 left, or the closed screen. Edge opens it full screen from the kiosk
-configuration [src/assigned-access.ps1](../apps/laptop/src/assigned-access.ps1)
+configuration [assigned-access.ps1](../apps/laptop/src/assigned-access.ps1)
 produces on Pro, Education and Enterprise. On Home and Server
 [shell.ps1](../apps/laptop/src/shell.ps1) opens it in place of Explorer.

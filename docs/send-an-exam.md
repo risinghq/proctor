@@ -1,15 +1,15 @@
 # Send an exam
 
-Drop the PDF on the share:
+With a [console](console.md#publish-an-exam), choose the PDF and its times in
+the room page. It publishes both to the device folders you select.
+
+Without one, drop the PDF on the share:
 
 ```
 \\<server>\<share>\Dispositivo 01\Exam.pdf
 ```
 
 (`Device 01` when the laptop is installed with `-Language en`.)
-
-The [console](console.md) can publish the PDF and schedule together to the
-selected device folders.
 
 ## The share layout
 
@@ -27,7 +27,7 @@ file there. If the console has published a version, the sync follows the
 
 ## How the sync runs
 
-A scheduled task runs `src/sync-exam.ps1` as SYSTEM every minute. It
+A scheduled task runs `sync-exam.ps1` as SYSTEM every minute. It
 connects to the share with the stored credential (see
 [Install](install.md)) and copies the newest PDF and `exam.json` into a
 versioned folder under `C:\ProgramData\proctor\exam`, then repoints

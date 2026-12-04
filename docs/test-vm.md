@@ -19,8 +19,8 @@ This starts a fresh VM, copies the checkout into it and runs two checks:
 1. [RoundTrip.ps1](../tests/RoundTrip.ps1) in the signed-in desktop session.
 2. The boot check: install, restart Windows, then
    [Test-Boot.ps1](../tools/windows-vm/guest/Test-Boot.ps1). It passes when
-   the student has signed in to a kiosk page that reaches the server, and the
-   page comes back after Edge is killed.
+   the student has signed in to a kiosk page that reaches the server,
+   `check.ps1` sees that screen, and the page comes back after Edge is killed.
 
 A passing run deletes the VM. A failed run keeps it and prints its name. The
 logs are kept either way. The boot check does not try the keys a student

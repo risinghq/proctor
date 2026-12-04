@@ -595,6 +595,86 @@ Describe 'Get-UninstallUserName' {
     }
 }
 
+Describe 'Read-ProctorSetting' {
+    BeforeAll {
+        $script:folder = Join-Path ([System.IO.Path]::GetTempPath()) ('proctor-test-' + [guid]::NewGuid())
+        New-Item -Path $folder -ItemType Directory -Force | Out-Null
+        $script:config = Join-Path $folder 'config.json'
+        @{ server = 'files'; share = 'exams'; examTitle = 'Midterm'; deviceNumber = '01'
+            consoleUrl = 'https://192.168.5.30:8480'; consoleTokensFile = 'tokens.json' } |
+            ConvertTo-Json | Set-Content -Path $config
+        '{ "01": "first-secret", "02": "second-secret" }' | Set-Content -Path (Join-Path $folder 'tokens.json')
+    }
+
+    AfterAll {
+        Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'takes each laptop its own token from a tokens file beside the shared config' {
+        (Read-ProctorSetting -Bound @{} -Config $config).ConsoleToken | Should -Be 'first-secret'
+        $second = Read-ProctorSetting -Bound @{ DeviceNumber = '02' } -Config $config
+        $second.ConsoleToken | Should -Be 'second-secret'
+        $second.UserName | Should -Be 'Alumno-02'
+    }
+
+    It 'reads the parameters a script was called with' {
+        function Invoke-Caller {
+            [CmdletBinding()]
+            param([string]$DeviceNumber, [string]$Config)
+            Read-ProctorSetting -Bound $PSBoundParameters -Config $Config
+        }
+
+        (Invoke-Caller -DeviceNumber '02' -Config $config).UserName | Should -Be 'Alumno-02'
+    }
+
+    It 'prefers a token given on the command line' {
+        (Read-ProctorSetting -Bound @{ ConsoleToken = 'typed' } -Config $config).ConsoleToken | Should -Be 'typed'
+    }
+
+    It 'refuses a device the tokens file does not list' {
+        { Read-ProctorSetting -Bound @{ DeviceNumber = '09' } -Config $config } | Should -Throw "*no token for device '09'*"
+    }
+
+    It 'ignores arguments that are not settings' {
+        $settings = Read-ProctorSetting -Bound @{ Force = $true; Config = $config } -Config $config
+        $settings.DeviceNumber | Should -Be '01'
+    }
+
+    It 'reads back what install recorded, without keeping the token in the record' {
+        Mock -ModuleName proctor Set-ProctorDataAcl {}
+        Mock -ModuleName proctor Read-ConsoleToken { 'stored-secret' }
+        $installed = Read-ProctorSetting -Bound @{ DeviceNumber = '02'; Port = 8472; Language = 'en' } -Config $config
+        $installed.DataDir = Join-Path $folder 'data'
+        Save-ProctorInstallInfo -Config $installed -UrlAclCreated $false -UrlAclSddl $false
+
+        $recorded = Read-ProctorSetting -Bound @{} -UseRecord -DataDir $installed.DataDir
+
+        foreach ($name in 'Server', 'Share', 'UserName', 'ExamTitle', 'Language', 'Port', 'ConsoleUrl') {
+            $recorded.$name | Should -Be $installed.$name
+        }
+        $recorded.ConsoleToken | Should -Be 'stored-secret'
+        Get-Content -Path (Join-Path $installed.DataDir 'install.json') -Raw | Should -Not -Match 'secret'
+    }
+
+    It 'says what to pass on a laptop with no record' {
+        { Read-ProctorSetting -Bound @{} -UseRecord -DataDir (Join-Path $folder 'absent') } |
+            Should -Throw '*Pass -Config*'
+    }
+}
+
+Describe 'Get-LogonNotice' {
+    It 'reads the notice <Caption>/<Text> as <Expected>' -ForEach @(
+        @{ Caption = ''; Text = "`0"; Expected = '' }
+        @{ Caption = 'Exam room'; Text = "`0"; Expected = 'Exam room' }
+        @{ Caption = ''; Text = 'Authorised use only'; Expected = 'Authorised use only' }
+    ) {
+        Mock -ModuleName proctor Get-ItemProperty {
+            [pscustomobject]@{ legalnoticecaption = $Caption; legalnoticetext = $Text }
+        }
+        Get-LogonNotice | Should -BeExactly $Expected
+    }
+}
+
 Describe 'Expand-ProctorTemplate' {
     It 'replaces every token' {
         $result = Expand-ProctorTemplate -Text 'a={{A}} b={{B}}' -Values @{ A = '1'; B = '2' }
@@ -935,6 +1015,13 @@ Describe 'Read-ConsoleHeartbeat' {
         $beat.SentAt | Should -Be ([datetimeoffset]'2026-03-10T09:00:00+00:00')
     }
 
+    It 'reads how long the exam page has been silent, when the laptop says' {
+        $spec = $beatJson | ConvertFrom-Json
+        (Read-ConsoleHeartbeat -Json $beatJson).PageSilentSeconds | Should -BeNullOrEmpty
+        $spec | Add-Member -NotePropertyName pageSilentSeconds -NotePropertyValue 42
+        (Read-ConsoleHeartbeat -Json ($spec | ConvertTo-Json -Compress)).PageSilentSeconds | Should -Be 42
+    }
+
     It 'allows a null pdfVersion' {
         $beat = Read-ConsoleHeartbeat -Json '{ "device": "01", "machineId": "m", "bootTime": "2026-03-10T08:00:00Z", "phase": "none", "pdfVersion": null, "lockdownMode": "AssignedAccess", "sentAt": "2026-03-10T09:00:00Z" }'
         $beat.PdfVersion | Should -BeNullOrEmpty
@@ -1089,6 +1176,39 @@ Describe 'Get-ConsoleDeviceRow' {
         @($rows)[0].flags | Should -BeNullOrEmpty
     }
 
+    It 'flags a silent exam page after 15 s, and only on a laptop that still reports' {
+        $now = [datetimeoffset]::UtcNow
+        $silent = Get-ConsoleEntry -LastSeen $now
+        $silent.PageSilentSeconds = 15
+        $gone = Get-ConsoleEntry -LastSeen $now.AddSeconds(-20)
+        $gone.PageSilentSeconds = 60
+        $live = Get-ConsoleEntry -LastSeen $now
+        $live.PageSilentSeconds = 14
+
+        $rows = @(Get-ConsoleDeviceRow -Devices @{ '01' = $silent; '02' = $gone; '03' = $live } -Now $now)
+
+        $rows[0].flags | Should -Be @('page-silent')
+        $rows[1].flags | Should -Be @('offline')
+        $rows[2].flags | Should -BeNullOrEmpty
+    }
+
+    It 'dates a flag from when it appeared, until it clears' {
+        $start = [datetimeoffset]'2026-03-10T09:00:00+00:00'
+        $seen = @{}
+        function Get-Since {
+            param([string[]]$Flags, [int]$Minute)
+            $row = [pscustomobject]@{ device = '01'; lastSeen = '2026-03-10T08:59:00.0000000+00:00'; flags = $Flags }
+            Add-ConsoleFlagSince -Rows @($row) -Seen $seen -Now $start.AddMinutes($Minute)
+            $row.flagSince
+        }
+
+        $first = (Get-Since -Flags 'page-silent' -Minute 0)['page-silent']
+        (Get-Since -Flags 'page-silent' -Minute 5)['page-silent'] | Should -Be $first
+        $null = Get-Since -Flags @() -Minute 6
+        (Get-Since -Flags 'page-silent' -Minute 7)['page-silent'] | Should -Not -Be $first
+        (Get-Since -Flags 'offline' -Minute 8)['offline'] | Should -Be '2026-03-10T08:59:00.0000000+00:00'
+    }
+
     It 'flags offline after 15 s without a heartbeat' {
         $rows = Get-ConsoleDeviceRow -Devices @{
             '01' = Get-ConsoleEntry -LastSeen ([datetimeoffset]::UtcNow.AddSeconds(-16))
@@ -1206,6 +1326,33 @@ Describe 'Room publication' {
     }
 }
 
+Describe 'Get-ConsolePage' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..\apps\room\page.ps1')
+    }
+
+    It 'fills the language and session key into the HTML and nowhere else' {
+        $page = Get-ConsolePage -Language 'es' -SessionKey 'abc123'
+        $html = [Text.Encoding]::UTF8.GetString($page['/'].Bytes)
+
+        $html | Should -BeLike '*<html lang="es">*'
+        $html | Should -BeLike '*name="proctor-session" content="abc123"*'
+        $html | Should -Not -BeLike '*{{*'
+        [Text.Encoding]::UTF8.GetString($page['/console.js'].Bytes) | Should -Not -BeLike '*abc123*'
+    }
+
+    It 'serves the script and style the HTML asks for, with UTF-8 types' {
+        $page = Get-ConsolePage -Language 'en' -SessionKey 'abc123'
+        $html = [Text.Encoding]::UTF8.GetString($page['/'].Bytes)
+
+        foreach ($path in [regex]::Matches($html, '(?:src|href)="(/[^"]+)"') | ForEach-Object { $_.Groups[1].Value }) {
+            $page[$path].ContentType | Should -BeLike '*charset=utf-8'
+            $page[$path].Bytes.Length | Should -BeGreaterThan 0
+        }
+        [Text.Encoding]::UTF8.GetString($page['/console.js'].Bytes) | Should -BeLike '*Cerrar ahora*'
+    }
+}
+
 Describe 'Room publication recovery' {
     It 'reads each device publication from the share' {
         . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')
@@ -1228,5 +1375,70 @@ Describe 'Room publication recovery' {
             Set-Content -LiteralPath (Join-Path $device 'publication.txt') -Value ([guid]::NewGuid().ToString('N'))
         }
         { Get-RoomPublication -SharePath $share -Devices @('01') } | Should -Throw '*Multiple*'
+    }
+}
+
+Describe 'Room schedule changes' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..\apps\room\publications.ps1')
+        $script:now = [datetimeoffset]'2026-03-10T09:00:00+00:00'
+    }
+
+    BeforeEach {
+        $share = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        foreach ($name in 'Device 01', 'Dispositivo 02') {
+            New-Item -ItemType Directory -Path (Join-Path $share $name) -Force | Out-Null
+        }
+        $null = & (Join-Path $PSScriptRoot '..\apps\room\publish.ps1') -Pdf (Join-Path $PSScriptRoot 'fixtures\exam.pdf') `
+            -SharePath $share -DeviceFolder 'Device 01', 'Dispositivo 02' -Title 'Midterm' `
+            -OpensAt $now.AddHours(1) -ClosesAt $now.AddHours(2)
+
+        function Get-Published {
+            Get-RoomExam -SharePath $share -Publications (Get-RoomPublication -SharePath $share -Devices @('01', '02'))
+        }
+    }
+
+    It 'lists one exam with every folder that points at it' {
+        $exam = @(Get-Published)
+
+        $exam.Count | Should -Be 1
+        $exam[0].title | Should -Be 'Midterm'
+        $exam[0].folders | Should -Be @('Device 01', 'Dispositivo 02')
+        [datetimeoffset]$exam[0].opensAt | Should -Be $now.AddHours(1)
+    }
+
+    It 'closes an unopened exam now with the same PDF in every folder' {
+        $before = Get-Published
+
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $before.id -Action close -Now $now
+
+        $after = @(Get-Published)
+        $after.Count | Should -Be 1
+        $after[0].id | Should -Not -Be $before.id
+        $after[0].folders | Should -Be $before.folders
+        [datetimeoffset]$after[0].closesAt | Should -Be $now
+        [datetimeoffset]$after[0].opensAt | Should -BeLessThan $now
+        $pdf = Join-Path $share "Dispositivo 02\publications\$($after[0].id)\Exam.pdf"
+        (Get-FileHash $pdf).Hash | Should -Be (Get-FileHash (Join-Path $PSScriptRoot 'fixtures\exam.pdf')).Hash
+    }
+
+    It 'starts an exam now and keeps its closing time' {
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id (Get-Published).id -Action start -Now $now
+
+        [datetimeoffset](Get-Published).opensAt | Should -Be $now
+        [datetimeoffset](Get-Published).closesAt | Should -Be $now.AddHours(2)
+    }
+
+    It 'refuses a publication that was replaced meanwhile' {
+        $old = (Get-Published).id
+        $null = Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $old -Action start -Now $now
+
+        { Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id $old -Action close -Now $now } |
+            Should -Throw '*no longer current*'
+    }
+
+    It 'refuses to reopen a closed exam' {
+        { Publish-RoomSchedule -SharePath $share -Devices @('01', '02') -Id (Get-Published).id -Action start -Now $now.AddHours(3) } |
+            Should -Throw '*already closed*'
     }
 }
