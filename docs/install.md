@@ -5,7 +5,8 @@
 ```
 
 Run as administrator on each laptop. Running it twice produces the same
-result. The command runs from the repository root.
+result. The command runs from the repository root. Restart the laptop
+afterwards: it signs in the student and opens the kiosk.
 
 ## Preflight
 

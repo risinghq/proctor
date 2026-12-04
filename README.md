@@ -24,8 +24,8 @@ option):
 To publish an exam, drop the PDF in `\\<server>\<share>\Dispositivo 01`
 on the share. See [docs/send-an-exam.md](docs/send-an-exam.md).
 
-- Single-app kiosk on Pro, Education and Enterprise; registry lockdown on
-  Home and Server.
+- Single-app kiosk on Pro, Education and Enterprise; on Home and Server the
+  kiosk replaces the Windows desktop.
 - Scheduled exam window from `exam.json`, with a countdown on screen.
 - The PDF is served only while the exam is open.
 - The student account has no internet access: a firewall rule blocks all

@@ -8,16 +8,23 @@ administrator, and accepts SSH.
 The host needs Docker, `/dev/kvm`, `curl`, `ssh`, about 6 GB of free memory per
 running VM and 40 GB of disk. Run it as a user in the `docker` group.
 
-## Run the round trip
+## Test a checkout
 
 ```bash
 ./tools/windows-vm/vm.sh test home
 ```
 
-This starts a fresh VM, copies the checkout into it, runs
-[RoundTrip.ps1](../tests/RoundTrip.ps1) in the signed-in desktop session, and
-deletes the VM. A failed run keeps the VM and prints its name. The log is kept
-either way.
+This starts a fresh VM, copies the checkout into it and runs two checks:
+
+1. [RoundTrip.ps1](../tests/RoundTrip.ps1) in the signed-in desktop session.
+2. The boot check: install, restart Windows, then
+   [Test-Boot.ps1](../tools/windows-vm/guest/Test-Boot.ps1). It passes when
+   the student has signed in to a kiosk page that reaches the server, and the
+   page comes back after Edge is killed.
+
+A passing run deletes the VM. A failed run keeps it and prints its name. The
+logs are kept either way. The boot check does not try the keys a student
+would use to leave the kiosk; try those on the VM's screen.
 
 ## Use a VM
 
@@ -55,9 +62,10 @@ root), and build again. Rebuild after changing `autounattend.xml` or
 - Windows is not activated. The answer file holds Microsoft's public generic
   keys, which only select the edition.
 - Automatic updates, sleep and screen blanking are off.
+- No name resolves in the guest, so Windows cannot download updates during a
+  test. To use the network by hand, run
+  `Get-DnsClientNrptRule | Remove-DnsClientNrptRule -Force` in the VM.
 - OpenSSH is installed, and the administrator signs in automatically.
-- A passing round trip does not show that the kiosk starts after a reboot.
-  Check that on the VM's screen.
 
 The container is [dockur/windows](https://github.com/dockur/windows), pinned by
 digest in `vm.sh`.

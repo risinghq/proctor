@@ -17,7 +17,11 @@ Start-Service sshd
 New-NetFirewallRule -Name proctor-vm-ssh -DisplayName 'proctor test VM SSH' -Direction Inbound `
     -Protocol TCP -LocalPort 22 -Action Allow -Profile Any | Out-Null
 
-# An update reboot or a locked screen in the middle of a test run fails it.
+# An update reboot or a locked screen in the middle of a test run fails it, and
+# update work in a fresh clone starves the tests. Windows Home ignores the update
+# server policies, and the Store and Defender update on their own, so no name
+# resolves in this guest. NoAutoUpdate holds back what was downloaded before.
+Add-DnsClientNrptRule -Namespace '.' -NameServers '127.0.0.1'
 $update = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
 New-Item -Path $update -Force | Out-Null
 Set-ItemProperty -Path $update -Name NoAutoUpdate -Value 1 -Type DWord

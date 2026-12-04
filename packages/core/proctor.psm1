@@ -410,7 +410,7 @@ function Read-ConsoleHeartbeat {
         Phase        = [string]$spec.phase
         PdfVersion   = if ([string]::IsNullOrWhiteSpace($pdfVersion)) { $null } else { $pdfVersion }
         PublicationId = if ($spec.publicationId -is [string]) { $spec.publicationId } else { $null }
-        SyncStatus = if ($spec.syncStatus -in @('ok', 'running', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
+        SyncStatus = if ($spec.syncStatus -in @('ok', 'error', 'unknown')) { $spec.syncStatus } else { 'unknown' }
         LockdownMode = [string]$spec.lockdownMode
         SentAt       = ConvertFrom-Iso8601 -Value $spec.sentAt -Name 'sentAt'
     }
@@ -595,6 +595,36 @@ function Get-ConsoleDeviceRow {
     return @($rows)
 }
 
+function Set-SyncStatus {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$DataDir,
+        [Parameter(Mandatory)][ValidateSet('ok', 'error')][string]$Status
+    )
+
+    $path = Join-Path $DataDir 'sync.status'
+    if ($PSCmdlet.ShouldProcess($path, "Record sync result $Status")) {
+        Set-Content -LiteralPath $path -Value $Status -NoNewline -Encoding ASCII
+    }
+}
+
+function Get-SyncStatus {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$DataDir)
+
+    # The sync runs every minute and records only finished runs, so an old file
+    # means the sync hangs or no longer runs. Asking Task Scheduler instead can
+    # block the caller forever.
+    $file = Get-Item -LiteralPath (Join-Path $DataDir 'sync.status') -ErrorAction SilentlyContinue
+    if (-not $file -or $file.LastWriteTime -lt (Get-Date).AddMinutes(-5)) {
+        return 'unknown'
+    }
+    $status = "$(Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue)".Trim()
+    if ($status -in @('ok', 'error')) { return $status }
+    return 'unknown'
+}
+
 function Resolve-ExamVersion {
     [CmdletBinding()]
     [OutputType([string])]
@@ -701,7 +731,8 @@ function Get-KioskCommandLine {
     [OutputType([string])]
     param([Parameter(Mandatory)]$Config)
 
-    '"{0}" --kiosk "{1}" --edge-kiosk-type=fullscreen --no-first-run' -f (Get-EdgeInstallPath), $Config.KioskUrl
+    'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}\shell.ps1" -EdgePath "{1}" -KioskUrl "{2}"' -f
+        $Config.KioskDir, (Get-EdgeInstallPath), $Config.KioskUrl
 }
 
 function ConvertTo-AssignedAccessXml {
@@ -788,6 +819,9 @@ function Set-StudentAccount {
     }
     if ($PSCmdlet.ShouldProcess($UserName, 'enable local account')) {
         Enable-LocalUser -Name $UserName
+        # Auto-logon signs in with an empty password. It stops when that password
+        # expires or when the student sets one from the Ctrl+Alt+Del screen.
+        Set-LocalUser -Name $UserName -PasswordNeverExpires $true -UserMayChangePassword $false
     }
     return (Get-LocalUser -Name $UserName).SID.Value
 }
@@ -943,12 +977,21 @@ function Set-EdgePolicy {
         # The page comes from the kiosk server; nothing should load file://.
         'AllowFileAccessFromFiles'     = 0
         'RestoreOnStartup'             = 4
+        'TranslateEnabled'             = 0
+        # A closed kiosk window must end the process, so the shell relaunches it.
+        'BackgroundModeEnabled'        = 0
+        'StartupBoostEnabled'          = 0
     }
     foreach ($policy in $policies.GetEnumerator()) {
         Set-ItemProperty -Path $edgeKey -Name $policy.Key -Value $policy.Value -Type DWord
     }
 
     Set-ItemProperty -Path $edgeKey -Name 'NewTabPageLocation' -Value $KioskUrl -Type String
+
+    # Kiosk mode leaves these active. Help opens a window over the exam that
+    # Ctrl+W does not close.
+    $shortcuts = @{ disabled = @('help_page', 'send_feedback', 'open_file', 'new_window', 'new_inprivate_window', 'new_tab', 'history', 'downloads', 'favorites') }
+    Set-ItemProperty -Path $edgeKey -Name 'ConfigureKeyboardShortcuts' -Value (ConvertTo-Json -InputObject $shortcuts -Compress) -Type String
 
     $clearListKey = "$edgeKey\ClearBrowsingDataOnExitList"
     if (-not (Test-Path $clearListKey)) {
@@ -1022,29 +1065,56 @@ function Remove-EdgePolicy {
     }
 }
 
-function Set-KioskAutorun {
+function Set-KioskShell {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)][string]$HiveRoot,
         [Parameter(Mandatory)][string]$CommandLine
     )
 
-    $runKey = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Run"
-    if ($PSCmdlet.ShouldProcess($runKey, 'set ProctorKiosk autorun')) {
-        if (-not (Test-Path $runKey)) {
-            New-Item -Path $runKey -Force | Out-Null
+    # The policy key, unlike Winlogon\Shell, is not writable by the student.
+    $key = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    if ($PSCmdlet.ShouldProcess($key, 'replace the shell')) {
+        if (-not (Test-Path $key)) {
+            New-Item -Path $key -Force | Out-Null
         }
-        Set-ItemProperty -Path $runKey -Name 'ProctorKiosk' -Value $CommandLine -Type String
+        Set-ItemProperty -Path $key -Name 'Shell' -Value $CommandLine -Type String
     }
 }
 
-function Remove-KioskAutorun {
+function Remove-KioskShell {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)][string]$HiveRoot)
 
-    $runKey = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Run"
-    if ((Test-Path $runKey) -and $PSCmdlet.ShouldProcess($runKey, 'remove ProctorKiosk autorun')) {
-        Remove-ItemProperty -Path $runKey -Name 'ProctorKiosk' -ErrorAction SilentlyContinue
+    $key = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    if ((Test-Path $key) -and $PSCmdlet.ShouldProcess($key, 'restore the shell')) {
+        Remove-ItemProperty -Path $key -Name 'Shell' -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-AccessibilityHotkey {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$HiveRoot,
+        [Parameter(Mandatory)][bool]$Enabled
+    )
+
+    # Windows' default flags, and the same flags without the hotkey bit (4).
+    $flags = @{
+        'StickyKeys'        = @('510', '506')
+        'Keyboard Response' = @('126', '122')
+        'ToggleKeys'        = @('62', '58')
+    }
+    $root = "$HiveRoot\Control Panel\Accessibility"
+    if ($PSCmdlet.ShouldProcess($root, "set accessibility hotkeys enabled: $Enabled")) {
+        foreach ($feature in $flags.GetEnumerator()) {
+            $key = "$root\$($feature.Key)"
+            if (-not (Test-Path $key)) {
+                New-Item -Path $key -Force | Out-Null
+            }
+            $value = if ($Enabled) { $feature.Value[0] } else { $feature.Value[1] }
+            Set-ItemProperty -Path $key -Name 'Flags' -Value $value -Type String
+        }
     }
 }
 
@@ -1352,7 +1422,7 @@ function Install-KioskFile {
     }
 
     # The server and its module carry no template tokens and are copied as-is.
-    foreach ($source in 'apps\laptop\src\server.ps1', 'packages\core\proctor.psm1') {
+    foreach ($source in 'apps\laptop\src\server.ps1', 'apps\laptop\src\shell.ps1', 'packages\core\proctor.psm1') {
         $name = Split-Path $source -Leaf
         $destination = Join-Path $Config.KioskDir $name
         if ($PSCmdlet.ShouldProcess($destination, 'write file')) {
@@ -1608,7 +1678,8 @@ function Remove-UserLockdown {
     try {
         Remove-EdgePolicy -HiveRoot $hive.Root
         Remove-ExplorerRestriction -HiveRoot $hive.Root
-        Remove-KioskAutorun -HiveRoot $hive.Root
+        Remove-KioskShell -HiveRoot $hive.Root
+        Set-AccessibilityHotkey -HiveRoot $hive.Root -Enabled $true
     }
     finally {
         Dismount-UserHive -Hive $hive
@@ -1747,6 +1818,8 @@ Export-ModuleMember -Function @(
     'Test-ConsoleAuthorization',
     'Get-ConsoleFlag',
     'Get-ConsoleDeviceRow',
+    'Set-SyncStatus',
+    'Get-SyncStatus',
     'Resolve-ExamVersion',
     'Get-ExamVersionsToPrune',
     'Test-ExamVersionChanged',
@@ -1769,8 +1842,9 @@ Export-ModuleMember -Function @(
     'Remove-EdgePolicy',
     'Set-ExplorerRestriction',
     'Remove-ExplorerRestriction',
-    'Set-KioskAutorun',
-    'Remove-KioskAutorun',
+    'Set-KioskShell',
+    'Remove-KioskShell',
+    'Set-AccessibilityHotkey',
     'Set-FirewallLockdown',
     'Remove-FirewallLockdown',
     'Set-ProctorDataAcl',

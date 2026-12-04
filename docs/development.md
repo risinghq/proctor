@@ -29,4 +29,5 @@ Windows machine as administrator:
 
 The round trip changes local accounts, auto-logon, firewall rules and kiosk
 settings. Never run it on a machine you want to keep. CI covers Server only;
-[Test VMs](test-vm.md) runs it on a disposable Windows 11 Home or Pro VM.
+[Test VMs](test-vm.md) runs it on a disposable Windows 11 Home or Pro VM, and
+checks that the kiosk starts after a restart.
