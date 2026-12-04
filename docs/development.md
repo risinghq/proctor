@@ -15,6 +15,10 @@ against the pure logic in [proctor.psm1](../packages/core/proctor.psm1): config 
 the exam-state machine, the version-folder helpers and the URL ACL
 decisions.
 
+[tests/KioskPage.Tests.ps1](../tests/KioskPage.Tests.ps1) loads the installed
+student page in headless Edge or Chrome and stops answering it, to check what a
+student sees. It is skipped on a machine with neither browser.
+
 ## Round trip
 
 CI runs [tests/RoundTrip.ps1](../tests/RoundTrip.ps1) on a Windows runner
