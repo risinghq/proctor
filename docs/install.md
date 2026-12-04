@@ -1,12 +1,19 @@
 # Install
 
+Download `proctor-<version>.zip` from the
+[releases](https://github.com/risinghq/proctor/releases) and unpack it. Open
+PowerShell as administrator in the unpacked `proctor` folder, with your
+`config.json` there:
+
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass
 .\apps\it\install.ps1 -Config .\config.json
 ```
 
-Run as administrator on each laptop. Running it twice produces the same
-result. The command runs from the repository root. Restart the laptop
-afterwards: it signs in the student and opens the kiosk.
+The first line lets that window run the downloaded scripts; Windows blocks
+them by default. Run the install on each laptop. Running it twice produces the
+same result. Restart the laptop afterwards: it signs in the student and opens
+the kiosk. The commands below run from the same window and folder.
 
 `preflight.ps1`, `install.ps1`, `check.ps1`, `repair.ps1` and
 `uninstall.ps1` take the same config file and parameters.

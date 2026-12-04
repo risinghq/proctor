@@ -5,7 +5,8 @@
     -TlsPort 8481
 ```
 
-Run as administrator on one Windows PC in the room. Open the page on the
+Run as administrator on one Windows PC in the room, in a window prepared as
+for the [install](install.md). Open the page on the
 console PC at `http://localhost:<port>/`. Each laptop's exam window follows
 this machine's clock. The page is in Spanish; `-Language en` shows it in
 English.

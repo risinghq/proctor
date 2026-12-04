@@ -38,3 +38,18 @@ The round trip changes local accounts, auto-logon, firewall rules and kiosk
 settings. Never run it on a machine you want to keep. CI covers Server only;
 [Test VMs](test-vm.md) runs it on a disposable Windows 11 Home or Pro VM, and
 checks that the kiosk starts after a restart.
+
+## Release
+
+CI builds the release package with `git archive` and runs the round trip from
+the unpacked package. Push a version tag on a merged commit to publish it:
+
+```bash
+git tag -s v0.1.0 -m v0.1.0
+git push origin v0.1.0
+```
+
+When the checks pass, CI creates the GitHub release with
+`proctor-<tag>.zip`. A new folder in the repository that a laptop or the room
+PC needs must be added to the `git archive` line in
+[ci.yml](../.github/workflows/ci.yml).

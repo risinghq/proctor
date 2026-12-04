@@ -1,5 +1,7 @@
 # Uninstall
 
+In an administrator window prepared as for the [install](install.md):
+
 ```powershell
 .\apps\it\uninstall.ps1 -UserName Alumno-01 -Force
 ```
