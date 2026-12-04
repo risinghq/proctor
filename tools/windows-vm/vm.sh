@@ -20,7 +20,7 @@ usage: vm.sh build home|pro          install the base image (once per edition)
        vm.sh ssh NAME [COMMAND...]   open or run PowerShell in the VM
        vm.sh rm NAME                 delete the VM and its disk
        vm.sh ls                      list VMs
-       vm.sh test home|pro           run the round trip in a fresh VM, then delete it
+       vm.sh test home|pro           round trip and boot check in a fresh VM, then delete it
 USAGE
 	exit 2
 }
@@ -181,6 +181,33 @@ cmd_ls() {
 		--format 'table {{.Label "proctor-vm"}}\t{{.Label "proctor-vm.edition"}}\t{{.Status}}\t{{.Ports}}'
 }
 
+# guest_script NAME DIR SCRIPT: run a script from tools/windows-vm/guest.
+guest_script() {
+	guest "$1" "$2" "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\proctor-vm\\checkout\\tools\\windows-vm\\guest\\$3; exit \$LASTEXITCODE" </dev/null
+}
+
+# reboot_guest NAME DIR: restart Windows and wait until SSH answers from the new
+# boot. The installed auto-logon decides who gets the desktop.
+reboot_guest() {
+	local boot='(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks' before after deadline
+	before=$(guest "$1" "$2" "$boot" </dev/null) || return 1
+	guest "$1" "$2" 'shutdown.exe /r /t 2' </dev/null || return 1
+	deadline=$((SECONDS + 600))
+	while [ "$SECONDS" -lt "$deadline" ]; do
+		sleep 10
+		after=$(guest "$1" "$2" "$boot" </dev/null 2>/dev/null) && [ "$after" != "$before" ] && return 0
+	done
+	echo "vm.sh: Windows did not come back from the reboot" >&2
+	return 1
+}
+
+# boot_check NAME DIR: install, reboot, and look for the running kiosk.
+boot_check() {
+	guest_script "$1" "$2" Install-BootCheck.ps1 &&
+		reboot_guest "$1" "$2" &&
+		guest_script "$1" "$2" Test-Boot.ps1
+}
+
 # The single-quoted commands are PowerShell; the guest expands them.
 # shellcheck disable=SC2016
 cmd_test() {
@@ -195,14 +222,19 @@ cmd_test() {
 	scp -q "${SSH_OPTIONS[@]}" "$results/checkout.tar" "$GUEST_USER@127.0.0.1:checkout.tar"
 	rm "$results/checkout.tar"
 	guest "$name" "$dir" 'New-Item -ItemType Directory C:\proctor-vm\checkout | Out-Null; tar.exe -xf $HOME\checkout.tar -C C:\proctor-vm\checkout; exit $LASTEXITCODE' </dev/null
-	guest "$name" "$dir" 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\proctor-vm\checkout\tools\windows-vm\guest\Invoke-RoundTrip.ps1 -TimeoutMinutes 30; exit $LASTEXITCODE' </dev/null |
+	guest_script "$name" "$dir" 'Invoke-RoundTrip.ps1 -TimeoutMinutes 30' |
 		tee "$results/roundtrip.log" || status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "round trip failed ($status). VM $name is kept for diagnosis. Log: $results/roundtrip.log" >&2
 		return "$status"
 	fi
+	boot_check "$name" "$dir" 2>&1 | tee "$results/boot.log" || status=$?
+	if [ "$status" -ne 0 ]; then
+		echo "boot check failed ($status). VM $name is kept for diagnosis. Log: $results/boot.log" >&2
+		return "$status"
+	fi
 	cmd_rm "$name"
-	echo "round trip passed. Log: $results/roundtrip.log"
+	echo "round trip and boot check passed. Logs: $results"
 }
 
 [ $# -ge 1 ] || usage

@@ -12,25 +12,26 @@ $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot
 $taskName = 'ProctorRoundTrip'
 $log = Join-Path $root 'roundtrip.log'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$arguments = "/c powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$root\tests\RoundTrip.ps1`" > `"$log`" 2>&1"
+# The task reports its own exit code in a file. A scheduler query can fail with
+# "file not found" while the round trip registers and removes tasks.
+$result = Join-Path $root 'roundtrip.exit'
+Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
+$arguments = "/v:on /c powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File `"$root\tests\RoundTrip.ps1`" > `"$log`" 2>&1 & >`"$result`" echo !errorlevel!"
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $arguments
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes $TimeoutMinutes)
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 
-$started = Get-Date
 Start-ScheduledTask -TaskName $taskName
-$deadline = $started.AddMinutes($TimeoutMinutes)
+$deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 do {
     Start-Sleep -Seconds 2
-    $task = Get-ScheduledTask -TaskName $taskName
-    $info = Get-ScheduledTaskInfo -TaskName $taskName
-    $finished = $info.LastRunTime -ge $started.AddSeconds(-2) -and $task.State -ne 'Running'
-} while (-not $finished -and (Get-Date) -lt $deadline)
+    $code = "$(Get-Content -LiteralPath $result -ErrorAction SilentlyContinue)".Trim()
+} while (-not $code -and (Get-Date) -lt $deadline)
 
 Get-Content -LiteralPath $log
-if (-not $finished) {
+if (-not $code) {
     Stop-ScheduledTask -TaskName $taskName
     throw "Round trip did not finish in $TimeoutMinutes minutes."
 }
-exit $info.LastTaskResult
+exit [int]$code
