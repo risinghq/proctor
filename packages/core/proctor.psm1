@@ -788,6 +788,9 @@ function Set-StudentAccount {
     }
     if ($PSCmdlet.ShouldProcess($UserName, 'enable local account')) {
         Enable-LocalUser -Name $UserName
+        # Auto-logon signs in with an empty password. It stops when that password
+        # expires or when the student sets one from the Ctrl+Alt+Del screen.
+        Set-LocalUser -Name $UserName -PasswordNeverExpires $true -UserMayChangePassword $false
     }
     return (Get-LocalUser -Name $UserName).SID.Value
 }
