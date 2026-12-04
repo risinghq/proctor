@@ -9,6 +9,21 @@ function Find-Browser {
     ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
 
+function Close-BrowserRun {
+    # On Windows, helper processes can outlive the browser and keep files of
+    # the run open, which fails the removal of the test folder.
+    param([System.Diagnostics.Process]$Process, [string]$Run)
+
+    if (-not $Process.HasExited) { $Process.Kill() }
+    if ($env:OS -ne 'Windows_NT') { return }
+    $mark = "*$(Split-Path -Leaf $Run)*"
+    $helpers = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like $mark })
+    foreach ($helper in $helpers) {
+        Stop-Process -Id $helper.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $helper.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-PageDom {
     # Returns the DOM of / after Seconds of page time. Respond is called with
     # each requested path and returns @{ Bytes; ContentType } or @{ Status }.
@@ -50,7 +65,7 @@ function Get-PageDom {
         $process.WaitForExit()
     }
     finally {
-        if (-not $process.HasExited) { $process.Kill() }
+        Close-BrowserRun -Process $process -Run $run
         $listener.Close()
     }
     return Get-Content -LiteralPath $out -Raw -Encoding UTF8
