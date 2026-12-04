@@ -34,10 +34,10 @@ jobs:
           $findings | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize | Out-String -Width 200
           if ($findings) { exit 1 }
 
-      - name: Pester unit tests
+      - name: Pester tests
         shell: powershell
         run: |
-          $result = Invoke-Pester -Path .\tests\Proctor.Tests.ps1 -Output Detailed -PassThru
+          $result = Invoke-Pester -Path .\tests -Output Detailed -PassThru
           if ($result.FailedCount -gt 0) { exit 1 }
 
       - name: Round trip install and uninstall
