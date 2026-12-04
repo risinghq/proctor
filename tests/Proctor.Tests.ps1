@@ -617,6 +617,16 @@ Describe 'Read-ProctorSetting' {
         $second.UserName | Should -Be 'Alumno-02'
     }
 
+    It 'reads the parameters a script was called with' {
+        function Invoke-Caller {
+            [CmdletBinding()]
+            param([string]$DeviceNumber, [string]$Config)
+            Read-ProctorSetting -Bound $PSBoundParameters -Config $Config
+        }
+
+        (Invoke-Caller -DeviceNumber '02' -Config $config).UserName | Should -Be 'Alumno-02'
+    }
+
     It 'prefers a token given on the command line' {
         (Read-ProctorSetting -Bound @{ ConsoleToken = 'typed' } -Config $config).ConsoleToken | Should -Be 'typed'
     }
