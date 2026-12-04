@@ -595,6 +595,63 @@ Describe 'Get-UninstallUserName' {
     }
 }
 
+Describe 'Read-ProctorSetting' {
+    BeforeAll {
+        $script:folder = Join-Path ([System.IO.Path]::GetTempPath()) ('proctor-test-' + [guid]::NewGuid())
+        New-Item -Path $folder -ItemType Directory -Force | Out-Null
+        $script:config = Join-Path $folder 'config.json'
+        @{ server = 'files'; share = 'exams'; examTitle = 'Midterm'; deviceNumber = '01'
+            consoleUrl = 'https://192.168.5.30:8480'; consoleTokensFile = 'tokens.json' } |
+            ConvertTo-Json | Set-Content -Path $config
+        '{ "01": "first-secret", "02": "second-secret" }' | Set-Content -Path (Join-Path $folder 'tokens.json')
+    }
+
+    AfterAll {
+        Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'takes each laptop its own token from a tokens file beside the shared config' {
+        (Read-ProctorSetting -Bound @{} -Config $config).ConsoleToken | Should -Be 'first-secret'
+        $second = Read-ProctorSetting -Bound @{ DeviceNumber = '02' } -Config $config
+        $second.ConsoleToken | Should -Be 'second-secret'
+        $second.UserName | Should -Be 'Alumno-02'
+    }
+
+    It 'prefers a token given on the command line' {
+        (Read-ProctorSetting -Bound @{ ConsoleToken = 'typed' } -Config $config).ConsoleToken | Should -Be 'typed'
+    }
+
+    It 'refuses a device the tokens file does not list' {
+        { Read-ProctorSetting -Bound @{ DeviceNumber = '09' } -Config $config } | Should -Throw "*no token for device '09'*"
+    }
+
+    It 'ignores arguments that are not settings' {
+        $settings = Read-ProctorSetting -Bound @{ Force = $true; Config = $config } -Config $config
+        $settings.DeviceNumber | Should -Be '01'
+    }
+
+    It 'reads back what install recorded, without keeping the token in the record' {
+        Mock -ModuleName proctor Set-ProctorDataAcl {}
+        Mock -ModuleName proctor Read-ConsoleToken { 'stored-secret' }
+        $installed = Read-ProctorSetting -Bound @{ DeviceNumber = '02'; Port = 8472; Language = 'en' } -Config $config
+        $installed.DataDir = Join-Path $folder 'data'
+        Save-ProctorInstallInfo -Config $installed -UrlAclCreated $false -UrlAclSddl $false
+
+        $recorded = Read-ProctorSetting -Bound @{} -UseRecord -DataDir $installed.DataDir
+
+        foreach ($name in 'Server', 'Share', 'UserName', 'ExamTitle', 'Language', 'Port', 'ConsoleUrl') {
+            $recorded.$name | Should -Be $installed.$name
+        }
+        $recorded.ConsoleToken | Should -Be 'stored-secret'
+        Get-Content -Path (Join-Path $installed.DataDir 'install.json') -Raw | Should -Not -Match 'secret'
+    }
+
+    It 'says what to pass on a laptop with no record' {
+        { Read-ProctorSetting -Bound @{} -UseRecord -DataDir (Join-Path $folder 'absent') } |
+            Should -Throw '*Pass -Config*'
+    }
+}
+
 Describe 'Expand-ProctorTemplate' {
     It 'replaces every token' {
         $result = Expand-ProctorTemplate -Text 'a={{A}} b={{B}}' -Values @{ A = '1'; B = '2' }
