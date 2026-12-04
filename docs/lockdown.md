@@ -16,15 +16,22 @@ Everything else is locked.
   Keys prompts.
 
 Edge policies disable downloads, printing, the context menu, sign-in,
-translation and background running, and block `file://` pages. They also
-disable the shortcuts for help, feedback, new windows and tabs, opening files,
-history, downloads and favorites.
+translation, screenshots and background running, and block `file://` pages.
+They also disable the Edge shortcuts that open a window, panel or prompt over
+the exam, such as help, developer tools and clearing data. Reading shortcuts
+such as zoom, find, back and reload still work.
+
+Edge does not let a policy disable Shift+Esc. It opens the browser task manager
+with **End task** disabled. Esc closes it.
 
 ## The account
 
 The student account signs in automatically at boot. It has no password. The
 password never expires and the student cannot set one: Windows stops auto-logon
 in both cases.
+Lock, Switch user and Sign out stay available. Each leads to the sign-in screen,
+where **Sign in** returns the student to the exam without a password. The
+installer adds the account to the Users group so that screen lists it.
 It cannot reach the internet: a firewall rule blocks all its outbound
 traffic. Loopback is never filtered, so the page still reaches the kiosk
 server on 127.0.0.1. The account cannot change the clock, read
